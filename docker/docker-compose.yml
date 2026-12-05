@@ -1,0 +1,59 @@
+# SolarSicht – eigenständiger Betrieb ohne Home Assistant.
+#
+# Start (aus diesem Ordner):
+#   docker compose up -d --build
+#
+# Gebaut wird aus dem Ordner ../solarsicht (Dockerfile.standalone).
+# Datenbank, auth.json und secret.key landen im Ordner ./data.
+#
+# Werte aus einer .env-Datei (siehe .env.example) werden unten automatisch
+# über ${VAR:-Standard} eingesetzt.
+
+services:
+  solarsicht:
+    build:
+      context: ../solarsicht
+      dockerfile: Dockerfile.standalone
+    image: solarsicht:latest
+    container_name: solarsicht
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/data
+    environment:
+      # Datenordner im Container (muss zum Volume oben passen).
+      DATA_DIR: /data
+
+      # Zeitzone für Logs/Container (die Anlage selbst nutzt ihre eigene
+      # Zeitzone aus der Konfiguration).
+      TZ: ${TZ:-Europe/Vienna}
+
+      # Login nur im Standalone-Betrieb. Leer = Ersteinrichtung im Browser.
+      SOLARSICHT_PASSWORD: ${SOLARSICHT_PASSWORD:-}
+      # "off" deaktiviert den Login (Warnbanner in der App).
+      SOLARSICHT_AUTH: ${SOLARSICHT_AUTH:-}
+
+      # Optionale Home-Assistant-Anbindung (Ist-Werte, HA-Sensoren).
+      HA_URL: ${HA_URL:-}
+      HA_TOKEN: ${HA_TOKEN:-}
+
+      # Optionale MQTT-Sensoren (Discovery) statt HA-REST.
+      MQTT_HOST: ${MQTT_HOST:-}
+      MQTT_PORT: ${MQTT_PORT:-1883}
+      MQTT_USER: ${MQTT_USER:-}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+      MQTT_TLS: ${MQTT_TLS:-}
+
+      # --- Beispiele: in .env setzen oder hier einkommentieren -----------
+      # TZ=Europe/Vienna
+      # SOLARSICHT_PASSWORD=bitte-aendern
+      # SOLARSICHT_AUTH=off
+      # HA_URL=http://homeassistant.local:8123
+      # HA_TOKEN=dein-long-lived-access-token
+      # MQTT_HOST=192.168.0.50
+      # MQTT_PORT=1883
+      # MQTT_USER=mqtt
+      # MQTT_PASSWORD=geheim
+      # MQTT_TLS=1
+    stop_grace_period: 20s

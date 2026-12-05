@@ -1,0 +1,173 @@
+{
+  "id": "site_example",
+  "name": "Beispielanlage SolarSicht",
+  "latitude": 48.3,
+  "longitude": 14.3,
+  "elevation": 300.0,
+  "timezone": "Europe/Vienna",
+  "horizon": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+  "obstacles": [],
+  "model": {
+    "diffuse_model": "perez",
+    "albedo": 0.15,
+    "snow_slide": 0.3,
+    "weather_model": "best_match"
+  },
+  "inverters": [
+    {
+      "id": "inv_a",
+      "name": "Wechselrichter A",
+      "ac_power_kw": 20.0,
+      "clip_max_pct": 110.0,
+      "standby_min_pct": 0.1,
+      "ac_loss_pct": 2.5,
+      "manual_factor": 1.0,
+      "ha_energy_today_entity": null,
+      "ha_power_entity": null,
+      "mppts": [
+        {
+          "id": "mppt_a1",
+          "name": "Dach Ost",
+          "tilt": 36.0,
+          "azimuth": 90.0,
+          "power_kwp": 11.48,
+          "module_tech": "perc",
+          "temp_coeff_pct": -0.35,
+          "install_year": 2020,
+          "mounting": "open",
+          "mount_height_m": 0.0,
+          "tracking": "fixed",
+          "dc_loss_pct": 1.5,
+          "gcr": 0.0,
+          "obstacles": [],
+          "shading_profile": {"mode": "off"},
+          "snow": {"model_enabled": true},
+          "ha_power_entity": null
+        },
+        {
+          "id": "mppt_a2",
+          "name": "Dach West",
+          "tilt": 36.0,
+          "azimuth": 270.0,
+          "power_kwp": 11.48,
+          "module_tech": "perc",
+          "temp_coeff_pct": -0.35,
+          "install_year": 2020,
+          "mounting": "open",
+          "mount_height_m": 0.0,
+          "tracking": "fixed",
+          "dc_loss_pct": 1.5,
+          "gcr": 0.0,
+          "obstacles": [],
+          "shading_profile": {"mode": "off"},
+          "snow": {"model_enabled": true},
+          "ha_power_entity": null
+        }
+      ]
+    },
+    {
+      "id": "inv_b",
+      "name": "Wechselrichter B",
+      "ac_power_kw": 12.0,
+      "clip_max_pct": 120.0,
+      "standby_min_pct": 0.1,
+      "ac_loss_pct": 2.5,
+      "manual_factor": 1.0,
+      "ha_energy_today_entity": null,
+      "ha_power_entity": null,
+      "mppts": [
+        {
+          "id": "mppt_b1",
+          "name": "Fassade Süd",
+          "tilt": 90.0,
+          "azimuth": 180.0,
+          "power_kwp": 5.74,
+          "module_tech": "perc",
+          "temp_coeff_pct": -0.35,
+          "install_year": 2020,
+          "mounting": "insulated",
+          "mount_height_m": 0.0,
+          "tracking": "fixed",
+          "dc_loss_pct": 1.5,
+          "gcr": 0.0,
+          "obstacles": [],
+          "shading_profile": {"mode": "off"},
+          "snow": {"model_enabled": true},
+          "ha_power_entity": null
+        },
+        {
+          "id": "mppt_b2",
+          "name": "Fassade West",
+          "tilt": 90.0,
+          "azimuth": 270.0,
+          "power_kwp": 3.28,
+          "module_tech": "perc",
+          "temp_coeff_pct": -0.35,
+          "install_year": 2020,
+          "mounting": "insulated",
+          "mount_height_m": 0.0,
+          "tracking": "fixed",
+          "dc_loss_pct": 1.5,
+          "gcr": 0.0,
+          "obstacles": [],
+          "shading_profile": {"mode": "off"},
+          "snow": {"model_enabled": true},
+          "ha_power_entity": null
+        }
+      ]
+    },
+    {
+      "id": "inv_c",
+      "name": "Wechselrichter C",
+      "ac_power_kw": 12.0,
+      "clip_max_pct": 120.0,
+      "standby_min_pct": 0.1,
+      "ac_loss_pct": 2.5,
+      "manual_factor": 1.0,
+      "ha_energy_today_entity": null,
+      "ha_power_entity": null,
+      "mppts": [
+        {
+          "id": "mppt_c1",
+          "name": "Fassade Süd 2",
+          "tilt": 90.0,
+          "azimuth": 180.0,
+          "power_kwp": 6.97,
+          "module_tech": "perc",
+          "temp_coeff_pct": -0.35,
+          "install_year": 2020,
+          "mounting": "insulated",
+          "mount_height_m": 0.0,
+          "tracking": "fixed",
+          "dc_loss_pct": 1.5,
+          "gcr": 0.0,
+          "obstacles": [],
+          "shading_profile": {"mode": "off"},
+          "snow": {"model_enabled": true},
+          "ha_power_entity": null
+        },
+        {
+          "id": "mppt_c2",
+          "name": "Fassade Ost",
+          "tilt": 90.0,
+          "azimuth": 90.0,
+          "power_kwp": 5.33,
+          "module_tech": "perc",
+          "temp_coeff_pct": -0.35,
+          "install_year": 2020,
+          "mounting": "insulated",
+          "mount_height_m": 0.0,
+          "tracking": "fixed",
+          "dc_loss_pct": 1.5,
+          "gcr": 0.0,
+          "obstacles": [
+            {"az_from": 100.0, "az_to": 170.0, "height": 22.0}
+          ],
+          "shading_profile": {"mode": "off"},
+          "snow": {"model_enabled": true},
+          "ha_power_entity": null
+        }
+      ]
+    }
+  ]
+}

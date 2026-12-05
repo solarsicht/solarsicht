@@ -1,0 +1,20 @@
+name: SolarSicht
+version: "0.10.3"
+slug: solarsicht
+url: https://solarsicht.at
+description: PV-Ertragsprognose mit Home-Assistant-Sensoren
+arch:
+  - amd64
+  - aarch64
+init: false
+startup: application
+boot: auto
+ingress: true
+ingress_port: 8000
+panel_icon: mdi:solar-power
+panel_title: SolarSicht
+homeassistant_api: true
+services:
+  - mqtt:want
+options: {}
+schema: {}

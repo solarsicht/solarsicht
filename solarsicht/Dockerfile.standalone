@@ -1,0 +1,63 @@
+# syntax=docker/dockerfile:1
+
+# ---------------------------------------------------------------------------
+# SolarSicht – eigenständiges Docker-Image (ohne Home Assistant)
+#
+# Build-Kontext ist die Projektwurzel:
+#   docker build -f Dockerfile.standalone .   (im Ordner solarsicht/)
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# Stage 1: Vue/Vite-Frontend (Node 22, multi-arch amd64/arm64)
+# ---------------------------------------------------------------------------
+FROM node:22-slim AS frontend-build
+
+WORKDIR /build
+
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
+COPY frontend/ ./
+RUN npm run build
+
+# ---------------------------------------------------------------------------
+# Stage 2: FastAPI-Laufzeit (Python 3.12, multi-arch amd64/arm64)
+#
+# Alle Python-Abhängigkeiten (pvlib, pandas, numpy, httpx, pydantic, …) sind
+# als Wheels für beide Architekturen verfügbar. Ein Compiler/build-essential
+# wird deshalb nicht benötigt – weder hier noch in der Node-Stage.
+# ---------------------------------------------------------------------------
+FROM python:3.12-slim AS runtime
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    DATA_DIR=/data \
+    PORT=8000 \
+    HOST=0.0.0.0 \
+    FRONTEND_DIR=/app/frontend/dist \
+    SOLARSICHT_CACHE_DIR=/data/cache/weather \
+    TZ=Europe/Vienna
+
+WORKDIR /app/backend
+
+COPY backend/requirements.txt ./requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Nur die Laufzeitdateien des Backends – keine Tests, kein backend/local,
+# keine virtuellen Umgebungen (siehe .dockerignore im Projektroot).
+COPY backend/solarsicht ./solarsicht
+COPY backend/example_site.json ./example_site.json
+
+COPY --from=frontend-build /build/dist /app/frontend/dist
+
+RUN mkdir -p /data
+VOLUME ["/data"]
+
+EXPOSE 8000
+
+# Python statt curl: keine zusätzlichen Pakete im Laufzeit-Image nötig.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=45s --retries=3 \
+    CMD python -c "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/api/health' % os.environ.get('PORT', '8000'), timeout=4)"
+
+CMD ["python", "-m", "solarsicht"]
