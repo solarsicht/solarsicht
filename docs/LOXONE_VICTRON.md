@@ -126,7 +126,22 @@ Die **genaue Liste für deine Anlage** (inkl. der Wechselrichter-Namen) zeigt So
 - `rest_heute_kwh` groß genug → Wärmepumpe/Heizstab/Pool erst mittags einschalten
 - `kurzfrist_30min_leistung_w` → Verbraucher kurzfristig verschieben, wenn eine Wolke kommt
 
-> Die fertige **Ladeempfehlung** (z. B. „Auto heute laden ja/nein“) gibt es bisher nur für Home Assistant und als JSON unter `/api/charge-plan`. In der Loxone-Liste ist sie noch nicht enthalten – das kommt nach der Testphase, wenn du es brauchst, sag Bescheid.
+### 3.4 Ladeempfehlung (dynamischer Stromtarif)
+
+Wenn in SolarSicht unter **Konfiguration → Strompreis & Laden** der Ladeplan eingeschaltet ist, enthält die Liste zusätzlich die Empfehlung für die **aktuelle Stunde**. SolarSicht steuert dabei selbst nichts – Loxone entscheidet.
+
+| Befehlserkennung | Bedeutung | Werte |
+|---|---|---|
+| `ladeplan_aktiv=` | Plan gültig für die aktuelle Stunde | 0 / 1 |
+| `ladeplan_aktion=` | empfohlene Aktion | 0 normal, 1 Akku aus dem Netz laden, 2 Akku halten (nicht entladen), 3 entladen |
+| `netzladen_empfohlen=` | Akku jetzt aus dem Netz laden | 0 / 1 |
+| `akku_entladesperre=` | Akku jetzt nicht entladen | 0 / 1 |
+| `auto_laden_empfohlen=` | E-Auto jetzt laden | 0 / 1 |
+| `akku_ziel_soc=` | Ziel-Ladestand des Akkus | % |
+| `strompreis_jetzt_ct=` | Strompreis jetzt | ct/kWh |
+| `guenstigstes_fenster_start_h=` | Startstunde des günstigsten Zeitfensters | 0–23, −1 = keins |
+
+Ist der Ladeplan ausgeschaltet oder gerade nicht verfügbar, stehen alle diese Werte auf 0 (bzw. −1) – Loxone schaltet dann also nichts zu. Tipp: in der Programmierung immer zusätzlich `ladeplan_aktiv = 1` abfragen.
 
 ---
 

@@ -104,6 +104,17 @@ const loxoneKeys = computed(() => {
     const key = slug(inverter.id)
     keys.push(`inv_${key}_heute_kwh`, `inv_${key}_morgen_kwh`)
   }
+  // Ladeempfehlung (immer vorhanden; alle 0, solange der Ladeplan aus ist)
+  keys.push(
+    'ladeplan_aktiv',
+    'ladeplan_aktion',
+    'netzladen_empfohlen',
+    'akku_entladesperre',
+    'auto_laden_empfohlen',
+    'akku_ziel_soc',
+    'strompreis_jetzt_ct',
+    'guenstigstes_fenster_start_h',
+  )
   return keys
 })
 

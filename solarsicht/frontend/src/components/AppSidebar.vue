@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppIcon from './AppIcon.vue'
 import LogoMark from './LogoMark.vue'
@@ -7,6 +7,7 @@ import ModalShell from './ModalShell.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useSiteStore } from '@/stores/site'
 import { toast } from '@/lib/toast'
+import { api } from '@/lib/api'
 
 defineProps({
   collapsed: { type: Boolean, default: false },
@@ -21,6 +22,16 @@ const { state, usingFallbackData, reset: resetSite } = useSiteStore()
 const { state: authState, logout, changePassword } = useAuthStore()
 
 const loginActive = computed(() => authState.enabled)
+// Echte Programmversion aus /api/health statt einer festen Zahl.
+const appVersion = ref('')
+onMounted(async () => {
+  try {
+    const health = await api.get('/api/health')
+    appVersion.value = String(health?.version || '')
+  } catch {
+    appVersion.value = ''
+  }
+})
 const passwordDialog = ref(false)
 const currentPassword = ref('')
 const newPassword = ref('')
@@ -249,8 +260,8 @@ function go(tab) {
       </a>
 
       <div class="flex items-center justify-between px-1" :class="collapsed ? 'lg:justify-center' : ''">
-        <span class="text-[10.5px] font-medium tracking-wide text-faint" :class="collapsed ? 'lg:hidden' : ''">Version 1.0.0</span>
-        <span class="hidden text-[10px] font-medium text-faint" :class="collapsed ? 'lg:block' : ''">v1.0</span>
+        <span class="text-[10.5px] font-medium tracking-wide text-faint" :class="collapsed ? 'lg:hidden' : ''">Version {{ appVersion || '–' }}</span>
+        <span class="hidden text-[10px] font-medium text-faint" :class="collapsed ? 'lg:block' : ''">v{{ appVersion ? appVersion.split('.').slice(0, 2).join('.') : '–' }}</span>
         <span class="text-[10px] text-faint/80" :class="collapsed ? 'lg:hidden' : ''">© SolarSicht</span>
       </div>
     </div>

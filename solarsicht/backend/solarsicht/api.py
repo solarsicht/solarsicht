@@ -1287,7 +1287,60 @@ def _decimal(value: Any, digits: int = 2) -> str:
     return f"{number:.{digits}f}"
 
 
-def _loxone_text(site: Site, forecast: dict[str, Any]) -> str:
+_LOXONE_ACTION_CODES = {"normal": 0, "netz_laden": 1, "halten": 2, "entladen": 3}
+
+
+def _loxone_charge_plan_lines(
+    site: Site, plan: dict[str, Any] | None, now: pd.Timestamp
+) -> list[str]:
+    """Ladeempfehlung als Zahlen (0/1, Codes) für den Virtuellen HTTP-Eingang.
+
+    Es zählt die Planstunde, in der ``now`` liegt – nicht der beim Berechnen
+    gespeicherte ``current``-Eintrag, der bis zu 15 Minuten alt sein kann.
+    """
+
+    plan = plan if isinstance(plan, dict) else {}
+    active = bool(plan.get("enabled")) and plan.get("status") == "ok"
+    row: dict[str, Any] = {}
+    if active:
+        hour_start = now.floor("h")
+        for item in plan.get("hours") or []:
+            stamp = _timestamp((item or {}).get("stunde"))
+            if stamp is None or pd.isna(stamp):
+                continue
+            if stamp.tzinfo is not None:
+                stamp = stamp.tz_convert(site.timezone)
+            if stamp == hour_start:
+                row = item
+                break
+        if not row:
+            # Plan deckt die aktuelle Stunde nicht ab → nichts empfehlen.
+            active = False
+    action = str(row.get("action") or "normal")
+    code = _LOXONE_ACTION_CODES.get(action, 0)
+    cheapest = plan.get("cheapest_window") if active else None
+    cheapest = cheapest if isinstance(cheapest, dict) else {}
+    window_start = _timestamp(cheapest.get("start")) if cheapest.get("start") else None
+    window_hour = -1.0
+    if window_start is not None and not pd.isna(window_start):
+        if window_start.tzinfo is not None:
+            window_start = window_start.tz_convert(site.timezone)
+        window_hour = float(window_start.hour)
+    return [
+        f"ladeplan_aktiv={1 if active else 0}",
+        f"ladeplan_aktion={code}",
+        f"netzladen_empfohlen={1 if active and action == 'netz_laden' else 0}",
+        f"akku_entladesperre={1 if active and action == 'halten' else 0}",
+        f"auto_laden_empfohlen={1 if active and row.get('auto_laden') else 0}",
+        f"akku_ziel_soc={_decimal(row.get('target_soc_pct') if active else 0, 0)}",
+        f"strompreis_jetzt_ct={_decimal(row.get('price_ct_kwh') if active else 0, 2)}",
+        f"guenstigstes_fenster_start_h={_decimal(window_hour, 0)}",
+    ]
+
+
+def _loxone_text(
+    site: Site, forecast: dict[str, Any], charge_plan: dict[str, Any] | None = None
+) -> str:
     """One ``key=value`` line per value, decimal point, Loxone-friendly."""
 
     now = pd.Timestamp(datetime.now(site.tz))
@@ -1388,6 +1441,7 @@ def _loxone_text(site: Site, forecast: dict[str, Any]) -> str:
             f"inv_{key}_morgen_kwh="
             f"{_decimal(tomorrow_item.get('pv_energy_kwh'), 2)}"
         )
+    lines.extend(_loxone_charge_plan_lines(site, charge_plan, now))
     return "\n".join(lines) + "\n"
 
 
@@ -2734,19 +2788,12 @@ def create_app(
             "computed_at": payload.get("computed_at"),
         }
 
-    @app.get("/api/charge-plan")
-    async def get_charge_plan(
-        request: Request, refresh: bool = Query(False)
+    async def _load_charge_plan(
+        app_state: Any, site: Site, *, refresh: bool = False
     ) -> dict[str, Any]:
-        """Tagesplan für dynamischen Tarif, Akku und E-Auto.
+        """Gespeicherten Ladeplan liefern, bei Bedarf (alt/neuer Tag) neu rechnen."""
 
-        SolarSicht steuert nichts: Die Antwort ist eine Empfehlung.  Der Plan
-        wird nach jeder Prognose neu gespeichert und hier höchstens alle
-        15 Minuten bzw. auf Wunsch (``?refresh=true``) neu berechnet.
-        """
-
-        storage = request.app.state.storage
-        site = storage.get_site()
+        storage = app_state.storage
         if not getattr(site.charge_plan, "enabled", False):
             return {
                 "enabled": False,
@@ -2785,7 +2832,7 @@ def create_app(
         if refresh or stale:
             try:
                 plan = await asyncio.to_thread(
-                    request.app.state.forecast_service.refresh_charge_plan, site
+                    app_state.forecast_service.refresh_charge_plan, site
                 )
             except Exception as exc:  # noqa: BLE001 - UI gets a readable state
                 LOGGER.exception("Ladeplan konnte nicht berechnet werden")
@@ -2810,6 +2857,21 @@ def create_app(
             "summary": "Der Ladeplan wird bei der nächsten Prognose berechnet.",
         }
 
+    @app.get("/api/charge-plan")
+    async def get_charge_plan(
+        request: Request, refresh: bool = Query(False)
+    ) -> dict[str, Any]:
+        """Tagesplan für dynamischen Tarif, Akku und E-Auto.
+
+        SolarSicht steuert nichts: Die Antwort ist eine Empfehlung.  Der Plan
+        wird nach jeder Prognose neu gespeichert und hier höchstens alle
+        15 Minuten bzw. auf Wunsch (``?refresh=true``) neu berechnet.
+        """
+
+        storage = request.app.state.storage
+        site = storage.get_site()
+        return await _load_charge_plan(request.app.state, site, refresh=refresh)
+
     @app.get("/api/loxone")
     async def get_loxone(request: Request) -> Response:
         """Plain-text values for a Loxone virtual HTTP input.
@@ -2827,8 +2889,14 @@ def create_app(
         )
         archive = storage.get_archive(dates[0], dates[-1])
         forecast = _assemble_forecast(site, latest, archive, storage)
+        charge_plan: dict[str, Any] | None = None
+        if getattr(site.charge_plan, "enabled", False):
+            try:
+                charge_plan = await _load_charge_plan(request.app.state, site)
+            except Exception:  # noqa: BLE001 - Prognosewerte trotzdem liefern
+                LOGGER.exception("Ladeplan für Loxone nicht verfügbar")
         return Response(
-            content=_loxone_text(site, forecast),
+            content=_loxone_text(site, forecast, charge_plan),
             media_type="text/plain; charset=utf-8",
             headers={"Cache-Control": "no-store"},
         )
