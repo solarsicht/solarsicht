@@ -28,6 +28,8 @@ Das Add-on wird beim Installieren auf deinem Gerät gebaut (amd64 und aarch64). 
 
 Für NAS, Raspberry Pi oder Heimserver ohne Home Assistant – siehe [docker/README.md](docker/README.md).
 
+**Mit Loxone und/oder Victron (Cerbo GX)?** Siehe [docs/LOXONE_VICTRON.md](docs/LOXONE_VICTRON.md).
+
 ## Hinweise
 
 SolarSicht ist ein privates Hilfsprogramm. Alle Berechnungen sind Schätzungen und ersetzen weder Datenblatt noch
