@@ -1,5 +1,5 @@
 name: SolarSicht
-version: "0.10.4"
+version: "0.11.0"
 slug: solarsicht
 url: https://solarsicht.at
 description: PV-Ertragsprognose mit Home-Assistant-Sensoren

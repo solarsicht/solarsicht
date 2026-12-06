@@ -290,11 +290,19 @@ function stringOptions(capacity, minLength, maxLength, totalInputs) {
   return options
 }
 
+// Bewertung einer Flächenbelegung: linear (Ertrag) oder ausgleichend
+// (Wurzel → zwei halbe Flächen schlagen eine volle).  06.12.26
+function surfaceScore(modules, yieldScore, strategy) {
+  if (strategy === 'balanced') return Math.sqrt(Math.max(0, modules)) * (yieldScore > 0 ? 1 : 0)
+  return modules * yieldScore
+}
+
 function chooseSurfaceCounts({
   analyzed,
   optionsBySurface,
   targetModules,
   totalSlots,
+  strategy = 'yield',
 }) {
   const count = analyzed.length
   const bestModules = Array.from(
@@ -342,7 +350,7 @@ function chooseSurfaceCounts({
           index + 1,
           nextSlots,
           nextModules,
-          yieldScore + option.modules * surfaceYield,
+          yieldScore + surfaceScore(option.modules, surfaceYield, strategy),
           { from: slots, option },
         )
       }
@@ -570,6 +578,7 @@ export function buildAutoLayout({
   assumedDcAcRatio = ASSUMED_DC_AC_RATIO,
   minYieldRatio = MIN_YIELD_RATIO,
   targetMode = 'target',
+  strategy = 'yield',
 }) {
   const reasons = []
   const missing = []
@@ -734,6 +743,7 @@ export function buildAutoLayout({
       optionsBySurface,
       targetModules,
       totalSlots,
+      strategy,
     })
     // Die reine Modulzahl kennt die MPPT-Grenzen noch nicht. Deshalb jede
     // erreichbare Endbelegung einmal den Strings zuordnen und die Variante
@@ -752,7 +762,7 @@ export function buildAutoLayout({
       let assignedYield = 0
       for (const [surfaceId, info] of candidateAssignment.bySurface.entries()) {
         assignedModules += info.modules
-        assignedYield += info.modules * (yieldById.get(surfaceId) || 0)
+        assignedYield += surfaceScore(info.modules, yieldById.get(surfaceId) || 0, strategy)
       }
       const score = { assignedModules, assignedYield, strings: candidate.slots }
       if (!best

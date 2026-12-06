@@ -16,7 +16,12 @@ def main() -> None:
     port = int(os.environ.get("PORT", "8000"))
     uvicorn.run(
         "solarsicht.api:app",
-        host=os.environ.get("HOST", "0.0.0.0"),
+        # Desktop-Version ohne Login: nie aus dem Netz erreichbar machen.
+        host=(
+            "127.0.0.1"
+            if os.environ.get("SOLARSICHT_DESKTOP", "").lower() in ("1", "true", "yes", "on")
+            else os.environ.get("HOST", "0.0.0.0")
+        ),
         port=port,
         log_level=os.environ.get("LOG_LEVEL", "info").lower(),
         proxy_headers=True,

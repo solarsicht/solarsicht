@@ -42,6 +42,7 @@ from .load_profiles import (
     LoadProfile,
     annual_energy_summary,
     build_load_profile,
+    heating_season_mask_doy,
 )
 from .planning_defaults import (
     COUNTRY_DEFAULTS,
@@ -86,6 +87,47 @@ UNLIMITED_ROOF_KWP = 20.0
 DEFAULT_DISCOUNT_RATE_PCT = 3.0
 DEFAULT_HORIZON_YEARS = 20
 FV = 2.5
+
+# Marktübliche Akkugrößen statt eines 2,5-kWh-Rasters (Nutzerwunsch 06.12.26):
+# 27,5 kWh oder 7,5 kWh kauft niemand.  Niedervolt-Speicher gibt es heute
+# praktisch in 15-kWh-Blöcken (10 kWh noch als kleine Größe), Hochvolt in
+# 5-kWh-Modulen.
+BATTERY_SIZES = {
+    "low_voltage": (10.0, 15.0, 30.0, 45.0, 60.0, 75.0, 90.0),
+    "high_voltage": tuple(float(v) for v in range(5, 101, 5)),
+    "auto": tuple(float(v) for v in range(5, 101, 5)),
+}
+
+
+def round_up_market_battery(kwh: float, system: str = "auto") -> float:
+    """Kleinste übliche Akkugröße, die ``kwh`` abdeckt (sonst auf 5 kWh)."""
+
+    need = max(0.0, float(kwh or 0.0))
+    if need <= 0:
+        return 0.0
+    sizes = BATTERY_SIZES.get(str(system or "auto"), BATTERY_SIZES["auto"])
+    for size in sizes:
+        if size >= need - 1e-9:
+            return float(size)
+    return float(math.ceil(need / 5.0) * 5.0)
+
+
+def market_battery_steps(max_battery: float, system: str = "auto") -> list[float]:
+    """0 kWh plus alle üblichen Größen bis zum Simulationsmaximum.
+
+    Liegt das Maximum knapp unter einer üblichen Größe (bis 15 %), wird diese
+    noch mitgerechnet – sonst fiele z. B. 30 kWh bei einem Maximum von 27 kWh
+    weg, obwohl genau diese Größe gekauft würde.
+    """
+
+    limit = max(0.0, float(max_battery or 0.0))
+    sizes = BATTERY_SIZES.get(str(system or "auto"), BATTERY_SIZES["auto"])
+    steps = [0.0] + [size for size in sizes if size <= limit * 1.15 + 1e-9]
+    # Kleiner Haushalt: die kleinste übliche Größe trotzdem anbieten, solange
+    # sie nicht weit über dem rechnerischen Maximum liegt.
+    if len(steps) == 1 and limit >= 4.0 and sizes[0] <= limit * 2.0:
+        steps.append(sizes[0])
+    return steps
 LOGGER = logging.getLogger("solarsicht.sizing")
 # Old inverter: a replacement is likely after about 15 years of service.
 EXISTING_PV_INVERTER_WARNING_AGE = 15
@@ -408,6 +450,7 @@ def _dispatch(
     hw_solar_remaining = None
     hw_solar_strong = None
     hw_local_hour = None
+    hw_season = None
     if hot_water is not None:
         demand_array = np.asarray(hot_water.get("demand_kwh"), dtype=float)
         if demand_array.shape[0] != n_time:
@@ -446,6 +489,9 @@ def _dispatch(
         raw_hour = hot_water.get("local_hour")
         if raw_hour is not None:
             hw_local_hour = np.asarray(raw_hour, dtype=float)
+        raw_season = hot_water.get("heating_season")
+        if raw_season is not None and len(raw_season) == n_time:
+            hw_season = np.asarray(raw_season, dtype=float)
         tank = np.zeros(n)
         if hw_buffer_mode:
             # Both pools start empty (buffer at the return temperature).  The
@@ -465,6 +511,8 @@ def _dispatch(
         dhw_flat = {
             "demand": np.zeros(n),
             "pv_heat": np.zeros(n),
+            # PV-Warmwasser innerhalb der Heizperiode (Kessel läuft dort ohnehin)
+            "pv_heat_hs": np.zeros(n),
             "solar_heat": np.zeros(n),
             "boiler_heat": np.zeros(n),
             "pv_electric": np.zeros(n),
@@ -619,6 +667,8 @@ def _dispatch(
                 dhw_flat["demand"] += draw
                 dhw_flat["solar_heat"] += solar_served
                 dhw_flat["pv_heat"] += pv_served
+                if hw_season is not None and hw_season[index]:
+                    dhw_flat["pv_heat_hs"] += pv_served
                 dhw_flat["boiler_heat"] += np.maximum(0.0, draw - served)
 
                 # Space heating from the heating band (return→min temperature).
@@ -683,6 +733,8 @@ def _dispatch(
                 dhw_flat["demand"] += draw
                 dhw_flat["solar_heat"] += solar_served
                 dhw_flat["pv_heat"] += pv_served
+                if hw_season is not None and hw_season[index]:
+                    dhw_flat["pv_heat_hs"] += pv_served
                 dhw_flat["boiler_heat"] += np.maximum(0.0, draw - served)
                 if n == 1:
                     hour_dhw["demand"] = draw
@@ -1639,6 +1691,12 @@ def _hot_water_spec(
         spec["solar_remaining_kwh"] = remaining
         spec["solar_strong_day"] = strong
         spec["local_hour"] = hours
+        season_from = getattr(profile, "heating_season_from", None)
+        season_to = getattr(profile, "heating_season_to", None)
+        if season_from and season_to:
+            day_mask = heating_season_mask_doy((str(season_from), str(season_to)))
+            doy = np.minimum(local.day_of_year.to_numpy(), 365) - 1
+            spec["heating_season"] = day_mask[doy]
     return spec
 
 
@@ -2053,6 +2111,7 @@ def _hot_water_annual(
 
     demand = _value("dhw_demand")
     pv_heat = _value("dhw_pv_heat")
+    pv_heat_hs = min(pv_heat, max(0.0, _value("dhw_pv_heat_hs")))
     solar_heat = _value("dhw_solar_heat")
     solar_input = _value("dhw_solar_input")
     solar_dumped = _value("dhw_solar_dumped")
@@ -2113,7 +2172,15 @@ def _hot_water_annual(
         # Heating operation of a buffer has no summer part-load losses, so the
         # replaced heating fuel uses the annual utilisation rate.  The DHW part
         # keeps the configured summer efficiency (unchanged for boilers).
-        fuel_kwh = pv_heat / efficiency
+        # In der Heizperiode läuft der Kessel ohnehin: PV-Warmwasser ersetzt
+        # dort Brennstoff zum Jahresnutzungsgrad.  Außerhalb kann der Kessel
+        # ganz aus bleiben – dort zählt der reale Sommer-Wirkungsgrad
+        # (inkl. Bereitschaftsverlusten, aus dem Sommerverbrauch).
+        season_efficiency = max(
+            efficiency,
+            min(1.0, float(getattr(profile, "heating_season_efficiency", efficiency) or efficiency)),
+        )
+        fuel_kwh = (pv_heat - pv_heat_hs) / efficiency + pv_heat_hs / season_efficiency
         if buffer_mode and heating_pv_heat > 0:
             fuel_kwh += heating_pv_heat / max(1e-9, heating_efficiency)
         if source in ("gas", "district", "electric"):
@@ -2416,12 +2483,17 @@ def _find_row(rows: list[dict[str, Any]], pv_kwp: float, battery_kwh: float) -> 
     )
 
 
-def _backup_need(load: LoadProfile, battery: BatteryConfig | None, hours: float) -> dict[str, Any]:
+def _backup_need(
+    load: LoadProfile,
+    battery: BatteryConfig | None,
+    hours: float,
+    system: str = "auto",
+) -> dict[str, Any]:
     params = BatteryParameters.from_config(battery)
     usable_ratio = max(0.05, params.soc_max - params.soc_min)
     delivered = max(0.0, load.winter_daily_kwh * float(hours) / 24.0)
     nominal = delivered / max(usable_ratio * params.efficiency_discharge, 1e-9)
-    rounded = max(0.0, math.ceil(nominal / FV) * FV)
+    rounded = round_up_market_battery(nominal, system)
     return {
         "hours": float(hours),
         "winter_daily_kwh": round(load.winter_daily_kwh, 2),
@@ -2619,6 +2691,7 @@ def _build_existing_pathways(
             for key in (
                 "demand",
                 "pv_heat",
+                "pv_heat_hs",
                 "solar_heat",
                 "solar_input",
                 "solar_dumped",
@@ -3555,7 +3628,9 @@ def simulate_sizing(
     # full raster below the five-second target on small servers.
     pv_step = 0.5 if max_kwp <= 12.0 else 1.0
     pv_steps = _steps(max_kwp, pv_step)
-    battery_steps = _steps(max_battery, FV)
+    battery_steps = market_battery_steps(
+        max_battery, getattr(energy.goal, "battery_system", "auto")
+    )
     if not battery_steps:
         battery_steps = [0.0]
 
@@ -3588,6 +3663,7 @@ def simulate_sizing(
                     for key in (
                         "demand",
                         "pv_heat",
+                        "pv_heat_hs",
                         "solar_heat",
                         "solar_input",
                         "solar_dumped",
@@ -3685,10 +3761,11 @@ def simulate_sizing(
             break
         independent = current
 
-    need_12 = _backup_need(load, battery_config, 12.0)
-    need_24 = _backup_need(load, battery_config, 24.0)
+    battery_system = getattr(energy.goal, "battery_system", "auto")
+    need_12 = _backup_need(load, battery_config, 12.0, battery_system)
+    need_24 = _backup_need(load, battery_config, 24.0, battery_system)
     selected_hours = float(energy.goal.backup_hours or 12.0)
-    selected_need = _backup_need(load, battery_config, selected_hours)
+    selected_need = _backup_need(load, battery_config, selected_hours, battery_system)
     backup_capacity = max(
         float(independent["battery_kwh"]),
         float(selected_need["nominal_battery_kwh"]),
@@ -3711,6 +3788,7 @@ def simulate_sizing(
             for key in (
                 "demand",
                 "pv_heat",
+                "pv_heat_hs",
                 "solar_heat",
                 "solar_input",
                 "solar_dumped",
@@ -3839,6 +3917,7 @@ def simulate_sizing(
             for key in (
                 "demand",
                 "pv_heat",
+                "pv_heat_hs",
                 "solar_heat",
                 "solar_input",
                 "solar_dumped",
@@ -4716,7 +4795,7 @@ def apply_sizing_result(
             f"({target_modules} Module). Du kannst Module weglassen."
         )
     preferred = surface_ids or [
-        str(item.surface_id)
+        str(item["surface_id"])
         for item in sorted(
             [
                 {
@@ -4786,3 +4865,115 @@ __all__ = [
     "apply_sizing_result",
     "simulate_sizing",
 ]
+
+
+# ---------------------------------------------------------------------------
+# Variantenvergleich der Dachbelegung (06.12.26)
+# ---------------------------------------------------------------------------
+SHOULDER_MONTHS = (3, 4, 9, 10)
+SUMMER_MONTHS = (6, 7, 8)
+EVENING_HOURS = (17, 18, 19, 20)
+
+
+def compare_layouts(
+    site: Site,
+    layouts: Sequence[dict[str, Any]],
+    *,
+    battery_kwh: float | None = None,
+    weather: PlanningWeather | None = None,
+    data_dir: str | None = None,
+) -> dict[str, Any]:
+    """Mehrere Belegungen mit Lastprofil, Akku, E-Auto und Warmwasser rechnen.
+
+    ``layouts``: ``[{key, label, kwp_by_surface: {surface_id: kWp}}]``.  Jede
+    Fläche bekommt ihre eigene stündliche Ertragsreihe (auch leere Flächen),
+    damit z. B. „aufgeteilt“ mit „alles auf die beste Fläche“ vergleichbar ist.
+    """
+
+    from .pv_profile import _specific_series, surface_shadow_loss_pct  # noqa: PLC0415
+
+    energy = site.energy or EnergyDemand.model_validate(energy_defaults("AT"))
+    defaults = country_defaults(energy.country if energy.country in COUNTRY_DEFAULTS else "AT")
+    params = BatteryParameters.from_config(site.battery)
+    if weather is None:
+        weather = load_planning_weather(site, data_dir=data_dir)
+    times = pd.DatetimeIndex(weather.frame.index)
+    local = times.tz_convert(site.timezone)
+    load = build_load_profile(
+        energy, weather.frame["temp_air"], times=times, timezone=site.timezone
+    )
+    hot_water_spec = _hot_water_spec(load.hot_water_profile, None, times=times, timezone=site.timezone)
+    ev_series = load.ev_kwh.to_numpy(dtype=float) if load.ev_annual_kwh > 0 else None
+
+    module_types = {item.id: item for item in site.planner.module_types}
+    specific: dict[str, np.ndarray] = {}
+    names: dict[str, str] = {}
+    for surface in site.planner.surfaces:
+        module_type = module_types.get(surface.module_type_id or "") or (
+            site.planner.module_types[0] if site.planner.module_types else None
+        )
+        shadow = surface_shadow_loss_pct(site, surface, module_type)
+        specific[str(surface.id)] = _specific_series(site, weather, surface, module_type, shadow)
+        names[str(surface.id)] = surface.name
+
+    if battery_kwh is None:
+        target = site.planner.sizing_target
+        battery_kwh = (
+            float(site.battery.capacity_kwh)
+            if site.battery and site.battery.enabled and site.battery.capacity_kwh
+            else float(target.battery_kwh) if target and target.battery_kwh else 0.0
+        )
+    capacity = np.asarray([max(0.0, float(battery_kwh))], dtype=float)
+    retail = float(energy.tariff.retail_ct_kwh) / 100.0
+    feed_in = float(energy.tariff.feed_in_ct_kwh) / 100.0
+    months = local.month.to_numpy()
+    hours = local.hour.to_numpy()
+    shoulder = np.isin(months, SHOULDER_MONTHS)
+    summer = np.isin(months, SUMMER_MONTHS)
+    evening = np.isin(hours, EVENING_HOURS)
+    shoulder_days = max(1, len(np.unique(local[shoulder].normalize())))
+    summer_days = max(1, len(np.unique(local[summer].normalize())))
+    load_array = load.total_kwh.to_numpy(dtype=float)
+
+    results = []
+    for layout in layouts:
+        kwp_by_surface = {str(k): max(0.0, float(v or 0.0)) for k, v in (layout.get("kwp_by_surface") or {}).items()}
+        pv = np.zeros(len(times), dtype=float)
+        for surface_id, kwp in kwp_by_surface.items():
+            series = specific.get(surface_id)
+            if series is not None and kwp > 0:
+                pv = pv + series * kwp
+        totals = _dispatch(
+            pv, load_array, capacity, params,
+            hot_water=hot_water_spec, ev_load=ev_series,
+        )
+        value = lambda key: float(np.asarray(totals[key]).ravel()[0])  # noqa: E731
+        pv_total = float(pv.sum())
+        imported = value("import")
+        exported = value("export")
+        load_total = float(load_array.sum())
+        savings = (load_total - imported) * retail + exported * feed_in
+        results.append({
+            "key": str(layout.get("key") or ""),
+            "label": str(layout.get("label") or ""),
+            "kwp": round(sum(kwp_by_surface.values()), 2),
+            "kwp_by_surface": {k: round(v, 2) for k, v in kwp_by_surface.items() if v > 0},
+            "annual_pv_kwh": round(pv_total, 0),
+            "self_consumption": round(value("self_consumption"), 4),
+            "autarky": round(value("autarky"), 4),
+            "import_kwh": round(imported, 0),
+            "export_kwh": round(exported, 0),
+            "savings_eur": round(savings, 0),
+            "evening_shoulder_kwh_day": round(float(pv[shoulder & evening].sum()) / shoulder_days, 2),
+            "evening_summer_kwh_day": round(float(pv[summer & evening].sum()) / summer_days, 2),
+            "monthly_pv_kwh": [round(float(pv[months == m].sum()), 0) for m in range(1, 13)],
+        })
+    return {
+        "battery_kwh": float(capacity[0]),
+        "load_kwh": round(float(load_array.sum()), 0),
+        "retail_ct_kwh": round(retail * 100, 2),
+        "feed_in_ct_kwh": round(feed_in * 100, 2),
+        "surfaces": [{"id": k, "name": names[k], "annual_kwh_per_kwp": round(float(v.sum()), 0)} for k, v in specific.items()],
+        "evening_hours": "17–21 Uhr",
+        "layouts": results,
+    }

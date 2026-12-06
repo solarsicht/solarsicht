@@ -72,6 +72,116 @@ FUEL_QUANTITY_LABELS = {
 # reiner Warmwasser-Zeitraum (in den Randmonaten heizt der Kessel noch mit).
 SUMMER_PERIOD_DAYS = 153.0
 SUMMER_HOT_WATER_DAYS = 31.0 * 0.5 + 30.0 + 31.0 + 31.0 + 30.0 * 0.5  # 122,5
+
+# Heizperiode (06.12.26): Statt pauschal "Mai/September halb" fragt der
+# Planer, von wann bis wann geheizt wird.  Ohne Angabe wird sie aus den
+# Stundentemperaturen des Standorts bestimmt: Heiztag = 15-Tage-Mittel der
+# Tagesmitteltemperatur unter der Heizgrenze.  Grenzen auf halbe Monate.
+HEATING_SEASON_LIMIT_C = 14.0
+HEATING_SEASON_FALLBACK = ("10-01", "04-30")
+_MONTH_DAYS = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+
+
+def _season_doy(value: str, *, end: bool) -> int:
+    """'MM-DD' (DD = 01, 15 oder 31 = Monatsende) -> Tag im Jahr 1..365."""
+
+    month_text, day_text = str(value).split("-", 1)
+    month = max(1, min(12, int(month_text)))
+    day = int(day_text)
+    last = _MONTH_DAYS[month - 1]
+    day = last if day >= 28 else max(1, min(last, day))
+    return sum(_MONTH_DAYS[: month - 1]) + day
+
+
+def heating_season_mask_doy(season: tuple[str, str]) -> np.ndarray:
+    """Bool-Array über 365 Tage: True = Heiztag (inklusive Grenzen)."""
+
+    start = _season_doy(season[0], end=False)
+    stop = _season_doy(season[1], end=True)
+    days = np.arange(1, 366)
+    if start <= stop:
+        return (days >= start) & (days <= stop)
+    return (days >= start) | (days <= stop)
+
+
+def _half_month_label(doy: int, *, end: bool) -> str:
+    """Tag im Jahr auf 'MM-01' / 'MM-15' / 'MM-31' runden."""
+
+    doy = int(max(1, min(365, doy)))
+    month = 1
+    remaining = doy
+    while remaining > _MONTH_DAYS[month - 1]:
+        remaining -= _MONTH_DAYS[month - 1]
+        month += 1
+    last = _MONTH_DAYS[month - 1]
+    if end:
+        if remaining < 8:
+            month = 12 if month == 1 else month - 1
+            return f"{month:02d}-31"
+        return f"{month:02d}-15" if remaining < 23 else f"{month:02d}-31"
+    if remaining < 8:
+        return f"{month:02d}-01"
+    if remaining < 23:
+        return f"{month:02d}-15"
+    month = 1 if month == 12 else month + 1
+    return f"{month:02d}-01"
+
+
+def suggest_heating_season(
+    times: pd.DatetimeIndex | None,
+    temperatures_c: Any,
+    timezone: str = "Europe/Vienna",
+    limit_c: float = HEATING_SEASON_LIMIT_C,
+) -> tuple[str, str]:
+    """Heizperiode aus Stundentemperaturen (Herbstbeginn, Frühjahrsende)."""
+
+    try:
+        temps = pd.Series(np.asarray(temperatures_c, dtype=float), index=times)
+        local = (
+            temps.index.tz_convert(timezone)
+            if temps.index.tz is not None
+            else temps.index.tz_localize(timezone)
+        )
+        temps.index = local
+        daily = temps.groupby(local.day_of_year).mean()
+        daily = daily.reindex(range(1, 367)).interpolate(limit_direction="both").iloc[:365]
+        smooth = pd.concat([daily.iloc[-15:], daily, daily.iloc[:15]]).rolling(
+            15, center=True
+        ).mean().iloc[15:-15].to_numpy()
+    except Exception:  # noqa: BLE001 - ohne Temperaturen: Standardwert
+        return HEATING_SEASON_FALLBACK
+    heating = smooth < float(limit_c)
+    if heating.all() or not heating.any():
+        return HEATING_SEASON_FALLBACK
+    # Letzter Heiztag im Frühjahr (vor dem Sommer-Minimum) und erster im Herbst.
+    summer_centre = int(np.argmax(smooth))
+    spring = np.where(heating[:summer_centre])[0]
+    autumn = np.where(heating[summer_centre:])[0]
+    if not len(spring) or not len(autumn):
+        return HEATING_SEASON_FALLBACK
+    last_spring = int(spring[-1]) + 1
+    first_autumn = int(autumn[0]) + summer_centre + 1
+    return (
+        _half_month_label(first_autumn, end=False),
+        _half_month_label(last_spring, end=True),
+    )
+
+
+def resolve_heating_season(
+    hot_water: Any,
+    times: pd.DatetimeIndex | None = None,
+    temperatures_c: Any = None,
+    timezone: str = "Europe/Vienna",
+) -> tuple[tuple[str, str], str]:
+    """(Heizperiode, Quelle 'user' | 'auto' | 'default')."""
+
+    start = _get(hot_water, "heating_season_from", None)
+    stop = _get(hot_water, "heating_season_to", None)
+    if start and stop:
+        return (str(start), str(stop)), "user"
+    if temperatures_c is not None and times is not None:
+        return suggest_heating_season(times, temperatures_c, timezone), "auto"
+    return HEATING_SEASON_FALLBACK, "default"
 HOT_WATER_FUEL_LABELS = {
     "pellets": ("kg", "kg Pellets", "Pellets"),
     "woodchips": ("srm", "srm Hackschnitzel", "Hackschnitzel"),
@@ -331,6 +441,7 @@ def _hot_water_fuel_details(hot_water: Any) -> dict[str, Any]:
         "quantity_unit_label": quantity_unit_label,
         "quantity_factor": quantity_factor,
         "summer_efficiency": summer_efficiency,
+        "summer_efficiency_user": raw_efficiency not in (None, ""),
         "annual_efficiency": annual_efficiency,
         "per_person": per_person,
     }
@@ -367,6 +478,15 @@ class FuelHeat:
     solar_summer_kwh: float = 0.0
     plausibility_warning: str = ""
     heating_includes_hot_water: bool = True
+    heating_season_from: str = HEATING_SEASON_FALLBACK[0]
+    heating_season_to: str = HEATING_SEASON_FALLBACK[1]
+    heating_season_source: str = "default"
+    non_heating_days: int = 0
+    # Wirkungsgrad, mit dem der Kessel außerhalb der Heizperiode real arbeitet
+    # (aus Sommerverbrauch und Warmwasserbedarf), sonst der Standard.
+    effective_summer_efficiency: float = 0.0
+    implied_summer_efficiency: float | None = None
+    persons_dhw_kwh: float = 0.0
 
     @property
     def dhw_share_of_useful(self) -> float:
@@ -381,6 +501,8 @@ def fuel_heat_summary(
     *,
     per_person_kwh_day: float | None = None,
     solar_thermal_summer_kwh: float | None = None,
+    heating_season: tuple[str, str] | None = None,
+    heating_season_source: str = "default",
 ) -> FuelHeat:
     """Annual fuel energy, useful heat, hot water and space heating.
 
@@ -430,31 +552,61 @@ def fuel_heat_summary(
     active = bool(annual_quantity is not None and annual_quantity > 0 and heating_value)
 
     persons_dhw = people * per_person * 365.0
+    # Warmwasser-Wärme kommt immer aus Personen × kWh/Tag.  Der Sommer-
+    # verbrauch des Kessels enthält Bereitschaftsverluste und – in den
+    # Randmonaten – Heizen; er ist darum kein Maß für die Warmwasser-Wärme,
+    # sondern für das, was der Kessel außerhalb der Heizperiode verbrennt.
     dhw = persons_dhw
     demand_source = "persons"
     summer_dhw_units: float | None = None
     summer_dhw_kwh = 0.0
     solar_summer = max(0.0, float(solar_thermal_summer_kwh or 0.0))
+    season = tuple(heating_season or HEATING_SEASON_FALLBACK)
+    season_mask = heating_season_mask_doy(season)  # type: ignore[arg-type]
+    non_heating = ~season_mask
+    non_heating_days = int(non_heating.sum())
+    effective_eff = float(details["summer_efficiency"])
+    implied_eff: float | None = None
+    summer_warning = ""
     if (
         includes
         and summer_quantity is not None
         and summer_quantity > 0
         and heating_value is not None
     ):
-        # Mai und September zählen nur zur Hälfte als reiner Warmwasser-
-        # Zeitraum.  Brennstoff und Tage werden gleich gewichtet; damit ist
-        # die tägliche Warmwasser-Wärme = Sommerverbrauch / 153 Tage.
-        # Bei Solarthermie ist der gemessene Sommerverbrauch bereits um den
-        # Solarertrag reduziert – dieser wird vor der Ableitung wieder ergänzt.
-        summer_fuel_energy = summer_quantity * heating_value
-        weighted_share = SUMMER_HOT_WATER_DAYS / SUMMER_PERIOD_DAYS
-        summer_dhw_kwh = (
-            summer_fuel_energy * details["summer_efficiency"] + solar_summer
-        ) * weighted_share
-        daily = summer_dhw_kwh / SUMMER_HOT_WATER_DAYS
-        dhw = daily * 365.0
-        demand_source = "summer_fuel"
-        summer_dhw_units = summer_quantity * weighted_share
+        period = str(_get(hot_water, "summer_fuel_period", "may_sep") or "may_sep")
+        if period == "outside_heating":
+            period_mask = non_heating
+        else:  # Mai–September
+            days = np.arange(1, 366)
+            period_mask = (days >= 121) & (days <= 273)
+        period_days = int(period_mask.sum())
+        quiet_days = int((period_mask & non_heating).sum())
+        if quiet_days > 0 and period_days > 0:
+            # Heiztage im angegebenen Zeitraum verbrauchen mehr als reine
+            # Warmwassertage; tageweise anteilig ist die vorsichtige Annahme.
+            summer_dhw_units = summer_quantity * quiet_days / period_days
+            summer_dhw_kwh = summer_dhw_units * heating_value
+            daily_fuel_kwh = summer_dhw_kwh / quiet_days
+            solar_daily = solar_summer / SUMMER_PERIOD_DAYS
+            boiler_daily_heat = max(0.0, people * per_person - solar_daily)
+            if daily_fuel_kwh > 0:
+                implied_eff = boiler_daily_heat / daily_fuel_kwh
+                if not details.get("summer_efficiency_user"):
+                    # Untergrenze 30 %: unsichere Angaben (z. B. eine Liefermenge
+                    # statt des Verbrauchs) sollen die Ersparnis nicht aufblähen.
+                    effective_eff = min(0.9, max(0.30, implied_eff))
+            demand_source = "persons_summer_fuel"
+            if implied_eff is not None and implied_eff < 0.3:
+                summer_warning = (
+                    "Außerhalb der Heizperiode verbraucht der Kessel sehr viel "
+                    f"für das Warmwasser (nur ca. {implied_eff * 100:.0f} % kommen als "
+                    "Warmwasser an). Entweder wird in dieser Zeit noch geheizt "
+                    "(Heizperiode prüfen) oder der Kessel hat hohe Bereitschafts"
+                    "verluste – dann bringt Warmwasser aus PV im Sommer besonders viel. "
+                    "Hast du eine Liefer- oder Nachfüllmenge eingetragen? Die sagt nichts "
+                    "über den Verbrauch in diesem Zeitraum – dann das Feld besser leer lassen."
+                )
 
     heating = useful_heat - dhw if includes else useful_heat
     heating = max(0.0, heating)
@@ -468,6 +620,9 @@ def fuel_heat_summary(
                 f"{share * 100:.0f} % der Nutzwärme (typisch sind 10–25 %). "
                 "Stimmen Jahresverbrauch, Sommerverbrauch und Kesselwirkungsgrad?"
             )
+
+    if summer_warning:
+        warning = (warning + " " + summer_warning).strip() if warning else summer_warning
 
     price = details["price_per_quantity"]
     annual_cost = (
@@ -505,6 +660,13 @@ def fuel_heat_summary(
         solar_summer_kwh=solar_summer,
         plausibility_warning=warning,
         heating_includes_hot_water=includes,
+        heating_season_from=str(season[0]),
+        heating_season_to=str(season[1]),
+        heating_season_source=heating_season_source,
+        non_heating_days=non_heating_days,
+        effective_summer_efficiency=effective_eff,
+        implied_summer_efficiency=implied_eff,
+        persons_dhw_kwh=persons_dhw,
     )
 
 
@@ -552,6 +714,14 @@ class HotWaterProfile:
     solar_summer_kwh: float = 0.0
     plausibility_warning: str = ""
     heating_includes_hot_water: bool = True
+    heating_season_from: str = HEATING_SEASON_FALLBACK[0]
+    heating_season_to: str = HEATING_SEASON_FALLBACK[1]
+    heating_season_source: str = "default"
+    implied_summer_efficiency: float | None = None
+    persons_dhw_kwh: float = 0.0
+    # Wirkungsgrad, mit dem Warmwasser in der Heizperiode ersetzt wird (dort
+    # läuft der Kessel ohnehin – Jahresnutzungsgrad statt Sommer-Teillast).
+    heating_season_efficiency: float = 1.0
 
     # Optional thermal solar collectors that charge the same hot-water tank.
     solar_thermal_enabled: bool = False
@@ -668,10 +838,15 @@ def hot_water_demand_profile(
     people = max(1, min(12, people))
 
     details = _hot_water_fuel_details(hot_water)
+    season, season_source = resolve_heating_season(
+        hot_water, times, temperatures_c, timezone
+    )
     fuel = fuel_heat_summary(
         hot_water,
         people,
         solar_thermal_summer_kwh=solar_thermal_summer_kwh,
+        heating_season=season,
+        heating_season_source=season_source,
     )
     priority = str(_get(hot_water, "priority", "battery_first") or "battery_first")
     solar_enabled = bool(_get(hot_water, "solar_thermal_enabled", False))
@@ -749,7 +924,13 @@ def hot_water_demand_profile(
         "source": source,
         "device": device,
         "priority": priority,
-        "boiler_efficiency": details["summer_efficiency"],
+        "boiler_efficiency": fuel.effective_summer_efficiency or details["summer_efficiency"],
+        "heating_season_from": fuel.heating_season_from,
+        "heating_season_to": fuel.heating_season_to,
+        "heating_season_source": fuel.heating_season_source,
+        "implied_summer_efficiency": fuel.implied_summer_efficiency,
+        "persons_dhw_kwh": fuel.persons_dhw_kwh,
+        "heating_season_efficiency": details["annual_efficiency"],
         "heating_value_kwh_per_unit": details["heating_value"],
         "fuel_price_eur_per_unit": details["fuel_price"],
         "fuel_unit": details["fuel_unit"],
@@ -1233,10 +1414,15 @@ def build_load_profile(
             or _get(heat_pump_cfg, "planned", False)
         ),
     )
+    season, season_source = resolve_heating_season(
+        hot_water_cfg, times, temperatures_c, timezone
+    )
     fuel = fuel_heat_summary(
         hot_water_cfg,
         persons,
         solar_thermal_summer_kwh=solar_thermal_summer_kwh,
+        heating_season=season,
+        heating_season_source=season_source,
     )
     # Doppelzählung: Ist die Warmwasser-Wärmepumpe schon im Warmwasser-
     # Abschnitt als Quelle oder PV-Gerät angegeben, zählt der gleichnamige
@@ -1388,6 +1574,10 @@ __all__ = [
     "OTHER_LOAD_MONTH_FACTORS",
     "PELLETS_KWH_PER_KG",
     "SUMMER_HOT_WATER_DAYS",
+    "HEATING_SEASON_FALLBACK",
+    "heating_season_mask_doy",
+    "resolve_heating_season",
+    "suggest_heating_season",
     "SUMMER_PERIOD_DAYS",
     "WOODCHIPS_KWH_PER_SRM",
     "FuelHeat",

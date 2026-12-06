@@ -219,6 +219,10 @@ onMounted(() => {
 <template>
   <div class="mx-auto w-full max-w-[1600px] px-4 py-5 sm:px-6 lg:px-8 lg:py-7">
     <div v-if="state.loading" class="space-y-4">
+      <p class="text-[12.5px] text-muted" role="status">
+        Prognose wird berechnet – beim ersten Start kann das bis zu einer Minute dauern
+        (Wetterdaten werden geladen).
+      </p>
       <div class="card p-5">
         <div class="h-3 w-20 animate-pulse rounded bg-line" />
         <div class="mt-3 h-8 w-56 animate-pulse rounded-lg bg-line" />

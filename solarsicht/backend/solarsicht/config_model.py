@@ -533,6 +533,17 @@ class HotWaterDemand(BaseModel):
         default=True,
         description="Does the boiler also provide domestic hot water?",
     )
+    # Heizperiode als halbe Monate ('MM-01', 'MM-15', 'MM-31' = Monatsende),
+    # z. B. von '09-15' bis '05-31'.  ``None`` = automatisch aus den
+    # Temperaturen des Standorts.
+    heating_season_from: str | None = Field(
+        default=None, pattern=r"^(0[1-9]|1[0-2])-(01|15|31)$"
+    )
+    heating_season_to: str | None = Field(
+        default=None, pattern=r"^(0[1-9]|1[0-2])-(01|15|31)$"
+    )
+    # Auf welchen Zeitraum bezieht sich ``summer_fuel_quantity``?
+    summer_fuel_period: Literal["may_sep", "outside_heating"] = "may_sep"
     # Annual utilisation rate of the boiler (Jahresnutzungsgrad), not the
     # summer part-load efficiency.  ``None`` uses the source default:
     # pellets 0.85, wood chips 0.80, log wood 0.70, oil 0.85, gas 0.90.
@@ -852,6 +863,9 @@ class PlanningGoal(BaseModel):
     primary: PlanningGoalPrimary = "economics"
     budget_eur: float | None = Field(default=None, ge=0)
     max_battery_kwh: float | None = Field(default=None, ge=0, le=100)
+    # Marktübliche Akkugrößen (06.12.26): Niedervolt in 15-kWh-Blöcken (10 kWh
+    # als kleinste Größe), Hochvolt in 5-kWh-Modulen; ``auto`` = 5-kWh-Stufen.
+    battery_system: Literal["auto", "low_voltage", "high_voltage"] = "auto"
     backup_whole_home: bool = True
     backup_hours: float = Field(12, ge=1, le=72)
     backup_critical_kw: float = Field(0.5, ge=0.1, le=10)

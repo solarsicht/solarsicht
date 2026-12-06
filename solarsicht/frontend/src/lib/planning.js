@@ -241,6 +241,72 @@ export const HOT_WATER_FUEL_UNITS = {
 export const SUMMER_PERIOD_DAYS = 153
 export const SUMMER_HOT_WATER_DAYS = 122.5
 
+// Heizperiode (06.12.26): halbe Monate 'MM-01' | 'MM-15' | 'MM-31' (= Monatsende).
+const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+export const HEATING_SEASON_FALLBACK = ['10-01', '04-30']
+export const HEATING_SEASON_LIMIT_C = 14
+
+function seasonDoy(value) {
+  const [m, d] = String(value).split('-').map(Number)
+  const month = Math.max(1, Math.min(12, m || 1))
+  const last = MONTH_DAYS[month - 1]
+  const day = d >= 28 ? last : Math.max(1, Math.min(last, d || 1))
+  return MONTH_DAYS.slice(0, month - 1).reduce((a, b) => a + b, 0) + day
+}
+
+export function heatingSeasonMask(season) {
+  const start = seasonDoy(season[0])
+  const stop = seasonDoy(season[1])
+  return Array.from({ length: 365 }, (_, i) => {
+    const day = i + 1
+    return start <= stop ? day >= start && day <= stop : day >= start || day <= stop
+  })
+}
+
+function halfMonthLabel(doy, end) {
+  let month = 1
+  let rest = Math.max(1, Math.min(365, Math.round(doy)))
+  while (rest > MONTH_DAYS[month - 1]) { rest -= MONTH_DAYS[month - 1]; month += 1 }
+  const pad = (v) => String(v).padStart(2, '0')
+  if (end) {
+    if (rest < 8) return `${pad(month === 1 ? 12 : month - 1)}-31`
+    return rest < 23 ? `${pad(month)}-15` : `${pad(month)}-31`
+  }
+  if (rest < 8) return `${pad(month)}-01`
+  if (rest < 23) return `${pad(month)}-15`
+  return `${pad(month === 12 ? 1 : month + 1)}-01`
+}
+
+/**
+ * Vorschlag für die Heizperiode aus Breite und Seehöhe (Näherung für die
+ * Vorschau; die Berechnung nutzt die echten Stundentemperaturen des Orts).
+ * Jahresmittel ≈ 14,5 °C − 0,65 K/100 m − 0,6 K je Breitengrad über 45°,
+ * Jahresgang ±10 K mit Minimum Mitte Jänner, Heizgrenze 14 °C.
+ */
+export function suggestHeatingSeason(latitude, elevation) {
+  const lat = Number(latitude)
+  const elev = Number(elevation) || 0
+  if (!Number.isFinite(lat)) return [...HEATING_SEASON_FALLBACK]
+  const mean = 14.5 - 0.0065 * elev - 0.6 * (lat - 45)
+  const amplitude = 10
+  const ratio = (mean - HEATING_SEASON_LIMIT_C) / amplitude
+  if (ratio >= 1) return [...HEATING_SEASON_FALLBACK]
+  if (ratio <= -1) return ['07-01', '06-31']
+  const angle = Math.acos(Math.max(-1, Math.min(1, ratio)))
+  const half = (angle / (2 * Math.PI)) * 365
+  return [halfMonthLabel(15 + 365 - half, false), halfMonthLabel(15 + half, true)]
+}
+
+export function heatingSeasonText(season) {
+  const names = ['Jänner', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember']
+  const part = (value, end) => {
+    const [m, d] = String(value).split('-').map(Number)
+    const prefix = d === 1 ? 'Anfang' : d === 15 ? 'Mitte' : 'Ende'
+    return `${prefix} ${names[(m || 1) - 1]}`
+  }
+  return `${part(season[0])} bis ${part(season[1], true)}`
+}
+
 export const HEATING_VALUE_RANGES = {
   pellets: { min: 1.5, max: 8 },
   woodchips: { min: 300, max: 1500 },
@@ -337,6 +403,9 @@ export function defaultEnergy(country = 'AT') {
       boiler_efficiency: null,
       annual_fuel_quantity: null,
       summer_fuel_quantity: null,
+      summer_fuel_period: 'may_sep',
+      heating_season_from: null,
+      heating_season_to: null,
       heating_includes_hot_water: true,
       annual_efficiency: null,
       demand_kwh_per_person_day: defaults.hot_water_kwh_per_person_day,
@@ -408,6 +477,7 @@ export function defaultEnergy(country = 'AT') {
       primary: 'economics',
       budget_eur: null,
       max_battery_kwh: null,
+      battery_system: 'auto',
       backup_whole_home: true,
       backup_hours: 12,
       backup_critical_kw: 0.5,
@@ -685,6 +755,13 @@ export function normalizeEnergy(raw, country = 'AT') {
         const capped = annualValue === null ? value : Math.min(value, Math.max(0, annualValue))
         return Math.max(0, Math.min(100000, capped))
       })(),
+      summer_fuel_period: hotWater.summer_fuel_period === 'outside_heating' ? 'outside_heating' : 'may_sep',
+      ...(() => {
+        const valid = (v) => typeof v === 'string' && /^(0[1-9]|1[0-2])-(01|15|31)$/.test(v)
+        return valid(hotWater.heating_season_from) && valid(hotWater.heating_season_to)
+          ? { heating_season_from: hotWater.heating_season_from, heating_season_to: hotWater.heating_season_to }
+          : { heating_season_from: null, heating_season_to: null }
+      })(),
       heating_includes_hot_water: hotWater.heating_includes_hot_water !== false,
       annual_efficiency: (() => {
         const value = optionalNumber(hotWater.annual_efficiency)
@@ -781,6 +858,7 @@ export function normalizeEnergy(raw, country = 'AT') {
       primary: GOAL_ORDER.includes(goal.primary) ? goal.primary : 'economics',
       budget_eur: optionalNumber(goal.budget_eur),
       max_battery_kwh: optionalNumber(goal.max_battery_kwh),
+      battery_system: ['low_voltage', 'high_voltage'].includes(goal.battery_system) ? goal.battery_system : 'auto',
       backup_whole_home: goal.backup_whole_home !== false,
       backup_hours: [12, 24].includes(Number(goal.backup_hours)) ? Number(goal.backup_hours) : 12,
     },
@@ -819,7 +897,7 @@ export function normalizeBattery(raw) {
  * und die Heizwärme.  Reine Vorschau – die verbindliche Rechnung läuft im
  * Backend.
  */
-export function hotWaterFuelInfo(energy) {
+export function hotWaterFuelInfo(energy, options = {}) {
   const hotWater = energy?.hot_water || {}
   const source = hotWater.source || 'none'
   const meta = HOT_WATER_FUEL_UNITS[source]
@@ -883,28 +961,55 @@ export function hotWaterFuelInfo(energy) {
   const perPerson = Number(hotWater.demand_kwh_per_person_day || 2)
   const includes = hotWater.heating_includes_hot_water !== false
 
-  let dhwKwh = persons * perPerson * 365
+  // Warmwasser-Wärme immer aus Personen × kWh/Tag.  Der Verbrauch
+  // außerhalb der Heizperiode misst, was der Kessel dort real verbrennt
+  // (inkl. Bereitschaftsverlusten) – nicht die Warmwasser-Wärme.
+  const dhwKwh = persons * perPerson * 365
   let demandSource = 'persons'
   let summerDhwUnits = null
   let summerDhwKwh = 0
   let solarSummerKwh = 0
+  let impliedSummerEfficiency = null
+  let summerWarning = ''
+  const season = hotWater.heating_season_from && hotWater.heating_season_to
+    ? [hotWater.heating_season_from, hotWater.heating_season_to]
+    : (options.suggestedSeason || HEATING_SEASON_FALLBACK)
+  const seasonMask = heatingSeasonMask(season)
+  const nonHeatingDays = seasonMask.filter((v) => !v).length
   if (includes && summerQuantity !== null && summerQuantity > 0) {
-    const weightedShare = SUMMER_HOT_WATER_DAYS / SUMMER_PERIOD_DAYS
-    // Liegt Solarthermie vor, ist der gemessene Sommerverbrauch bereits um
-    // deren Ertrag reduziert.  Für die Vorschau schätzen wir den Solarertrag
-    // Mai–September aus der Kollektorfläche (die verbindliche Rechnung nutzt
-    // die stündliche Einstrahlung im Backend).
     if (hotWater.solar_thermal_enabled) {
       solarSummerKwh = Math.max(0, Number(hotWater.solar_thermal_area_m2) || SOLAR_THERMAL_AREA_DEFAULT)
         * SOLAR_THERMAL_SUMMER_KWH_PER_M2
     }
-    summerDhwKwh = (
-      summerQuantity * heatingValuePerUnit * summerEfficiency + solarSummerKwh
-    ) * weightedShare
-    dhwKwh = (summerDhwKwh / SUMMER_HOT_WATER_DAYS) * 365
-    demandSource = 'summer_fuel'
-    summerDhwUnits = summerQuantity * weightedShare
+    const outside = hotWater.summer_fuel_period === 'outside_heating'
+    let periodDays = 0
+    let quietDays = 0
+    seasonMask.forEach((heating, i) => {
+      const day = i + 1
+      const inPeriod = outside ? !heating : day >= 121 && day <= 273
+      if (inPeriod) {
+        periodDays += 1
+        if (!heating) quietDays += 1
+      }
+    })
+    if (quietDays > 0 && periodDays > 0) {
+      summerDhwUnits = summerQuantity * quietDays / periodDays
+      summerDhwKwh = summerDhwUnits * heatingValuePerUnit
+      const dailyFuel = summerDhwKwh / quietDays
+      const boilerDaily = Math.max(0, persons * perPerson - solarSummerKwh / SUMMER_PERIOD_DAYS)
+      if (dailyFuel > 0) impliedSummerEfficiency = boilerDaily / dailyFuel
+      demandSource = 'persons_summer_fuel'
+      if (impliedSummerEfficiency !== null && impliedSummerEfficiency < 0.3) {
+        summerWarning = `Außerhalb der Heizperiode verbraucht der Kessel sehr viel für das Warmwasser `
+          + `(nur ca. ${Math.round(impliedSummerEfficiency * 100)} % kommen als Warmwasser an). `
+          + `Entweder wird in dieser Zeit noch geheizt (Heizperiode prüfen) oder der Kessel hat hohe `
+          + `Bereitschaftsverluste – dann bringt Warmwasser aus PV im Sommer besonders viel. `
+          + `Hast du eine Liefer- oder Nachfüllmenge eingetragen? Die sagt nichts über den Verbrauch `
+          + `in diesem Zeitraum – dann das Feld besser leer lassen.`
+      }
+    }
   }
+  void summerEfficiency
 
   const heatingKwh = Math.max(0, includes ? usefulKwh - dhwKwh : usefulKwh)
   const active = annualQuantity !== null && annualQuantity > 0
@@ -915,6 +1020,7 @@ export function hotWaterFuelInfo(energy) {
       + `${Math.round(dhwShare * 100)} % der Nutzwärme (typisch sind 10–25 %). `
       + `Stimmen Jahresverbrauch, Sommerverbrauch und Kesselwirkungsgrad?`
   }
+  if (summerWarning) plausibilityWarning = plausibilityWarning ? `${plausibilityWarning} ${summerWarning}` : summerWarning
 
   const priceField = HOT_WATER_PRICE_FIELDS[source]
   const pricePerUnit = priceField ? Number(hotWater[priceField.field]) || 0 : 0
@@ -946,6 +1052,11 @@ export function hotWaterFuelInfo(energy) {
     solarSummerKwh,
     plausibilityWarning,
     heatingIncludesHotWater: includes,
+    heatingSeason: season,
+    heatingSeasonUser: Boolean(hotWater.heating_season_from && hotWater.heating_season_to),
+    nonHeatingDays,
+    impliedSummerEfficiency,
+    summerPeriod: hotWater.summer_fuel_period === 'outside_heating' ? 'outside_heating' : 'may_sep',
   }
 }
 

@@ -24,12 +24,24 @@ const { state: authState, logout, changePassword } = useAuthStore()
 const loginActive = computed(() => authState.enabled)
 // Echte Programmversion aus /api/health statt einer festen Zahl.
 const appVersion = ref('')
+const dataDir = ref('')
+// Wo läuft SolarSicht? Sichtbar machen, dass nichts in einer Cloud liegt.
+const runsOn = computed(() => {
+  if (authState.desktop) return 'Läuft auf diesem PC'
+  if (authState.addon) return 'Läuft in deinem Home Assistant'
+  return 'Läuft auf deinem eigenen Gerät'
+})
 onMounted(async () => {
-  try {
-    const health = await api.get('/api/health')
-    appVersion.value = String(health?.version || '')
-  } catch {
-    appVersion.value = ''
+  // Beim ersten Start ist der Server noch mit der Prognose beschäftigt –
+  // daher einige Male mit wachsendem Abstand nachfragen.
+  for (let attempt = 0; attempt < 6 && !appVersion.value; attempt += 1) {
+    try {
+      const health = await api.get('/api/health', { timeout: 15000 })
+      appVersion.value = String(health?.version || '')
+      dataDir.value = String(health?.data_dir || '')
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 3000 * (attempt + 1)))
+    }
   }
 })
 const passwordDialog = ref(false)
@@ -237,6 +249,19 @@ function go(tab) {
         </button>
       </div>
 
+      <div
+        class="mb-2 flex items-start gap-2 rounded-xl border border-accent-200/70 bg-accent-50/60 px-2.5 py-2 text-accent-800 dark:border-accent-800/50 dark:bg-accent-900/20 dark:text-accent-300"
+        :class="collapsed ? 'lg:justify-center lg:px-0 lg:py-2' : ''"
+        :title="`${runsOn} – keine Cloud, keine Anmeldung bei einem Dienst.${dataDir ? ' Daten: ' + dataDir : ''}`"
+      >
+        <AppIcon name="home" :size="14" class="mt-0.5 shrink-0" />
+        <div class="min-w-0" :class="collapsed ? 'lg:hidden' : ''">
+          <p class="text-[11px] font-semibold leading-tight">{{ runsOn }}</p>
+          <p class="mt-0.5 text-[10px] leading-snug text-accent-700/80 dark:text-accent-300/80">
+            Deine Daten bleiben bei dir – keine Cloud.
+          </p>
+        </div>
+      </div>
       <button
         type="button"
         class="btn-ghost btn-xs mb-2 w-full justify-start"
@@ -251,11 +276,11 @@ function go(tab) {
         href="https://ko-fi.com/solarsicht"
         target="_blank"
         rel="noopener"
-        class="btn-ghost btn-xs mb-2 w-full justify-start"
-        :class="collapsed ? 'lg:w-10 lg:justify-center lg:px-0' : ''"
+        class="mb-3 flex w-full items-center justify-center gap-2 rounded-full bg-accent-600 px-3 py-2 text-[12px] font-semibold text-white shadow-sm transition hover:bg-accent-700 active:scale-[0.985]"
+        :class="collapsed ? 'lg:w-10 lg:px-0' : ''"
         :title="collapsed ? 'SolarSicht unterstützen' : 'SolarSicht ist kostenlos – öffnet Ko-fi in einem neuen Fenster'"
       >
-        <AppIcon name="sun" :size="14" />
+        <AppIcon name="heart" :size="14" />
         <span :class="collapsed ? 'lg:hidden' : ''">SolarSicht unterstützen</span>
       </a>
 

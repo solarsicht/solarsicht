@@ -9,6 +9,7 @@ const state = reactive({
   setupRequired: false,
   addon: false,
   authDisabled: false,
+  desktop: false,
   warning: null,
   error: null,
   tokens: [],
@@ -24,6 +25,7 @@ function applyStatus(payload = {}) {
   if ('setup_required' in payload) state.setupRequired = Boolean(payload.setup_required)
   if ('addon' in payload) state.addon = Boolean(payload.addon)
   if ('auth_disabled' in payload) state.authDisabled = Boolean(payload.auth_disabled)
+  if ('desktop' in payload) state.desktop = Boolean(payload.desktop)
   if ('warning' in payload) state.warning = payload.warning || null
 }
 

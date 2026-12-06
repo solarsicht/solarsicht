@@ -254,9 +254,12 @@ async function load() {
       return
     }
     try {
+      // Beim allerersten Start rechnet das Backend die Prognose erst
+      // (Wetterabruf + Simulation, 15–60 s). Nicht nach 6 s auf Demo-Daten
+      // ausweichen, sondern bis zu 2 Minuten warten.
       const [siteRaw, forecastRaw] = await Promise.all([
-        api.get('site'),
-        api.get('forecast'),
+        api.get('site', { timeout: 30000 }),
+        api.get('forecast', { timeout: 120000 }),
       ])
       state.site = normalizeSite(siteRaw)
       state.forecast = normalizeForecast(forecastRaw)

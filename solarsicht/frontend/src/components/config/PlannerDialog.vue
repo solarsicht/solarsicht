@@ -42,6 +42,8 @@ import {
   formatKwh,
   hotWaterDemandKwh,
   hotWaterFuelInfo,
+  suggestHeatingSeason,
+  heatingSeasonText,
   mobilitySummary,
   mockSizingResult,
   normalizeBattery,
@@ -55,6 +57,7 @@ import {
 } from '@/lib/roofShadow'
 import { formatClock, sectorSegments, shadeTimes } from '@/lib/obstacleGeometry'
 import { INVERTER_TEMPLATES } from '@/data/inverterTemplates'
+import { aerialTilesForPlan, invertProjector, pointInPolygon } from '@/lib/aerialTiles'
 import {
   MODULE_TEMPLATES,
   ROOF_TYPES,
@@ -90,12 +93,14 @@ import {
   suggestLayout,
   suggestStringPlan,
   vocColdVoltage,
+  vmpAtTemperature,
 } from '@/lib/stringCheck'
 import {
   assessStringShadows,
   formatNumber as formatShadowNumber,
   stringShadowLevelLabel,
   stringShadowSummary,
+  splitModulesByStrings,
 } from '@/lib/stringShadow'
 import {
   moduleKeysFromGrid,
@@ -472,7 +477,42 @@ const fuelQuantityPlaceholder = computed(() => ({
   gas: 'z. B. 18000',
   district: 'z. B. 15000',
 }[energyDraft.value.hot_water?.source] || 'z. B. 5'))
-const hotWaterFuel = computed(() => hotWaterFuelInfo(energyDraft.value))
+const suggestedSeason = computed(() => suggestHeatingSeason(props.site?.latitude, props.site?.elevation))
+const hotWaterFuel = computed(() => hotWaterFuelInfo(energyDraft.value, { suggestedSeason: suggestedSeason.value }))
+const SEASON_MONTHS = ['Jänner', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember']
+const seasonOptions = SEASON_MONTHS.flatMap((name, i) => {
+  const m = String(i + 1).padStart(2, '0')
+  return [
+    { value: `${m}-01`, label: `Anfang ${name}` },
+    { value: `${m}-15`, label: `Mitte ${name}` },
+    { value: `${m}-31`, label: `Ende ${name}` },
+  ]
+})
+const seasonFrom = computed({
+  get: () => energyDraft.value.hot_water.heating_season_from || suggestedSeason.value[0],
+  set: (value) => {
+    energyDraft.value.hot_water.heating_season_from = value
+    if (!energyDraft.value.hot_water.heating_season_to) energyDraft.value.hot_water.heating_season_to = suggestedSeason.value[1]
+  },
+})
+const seasonTo = computed({
+  get: () => energyDraft.value.hot_water.heating_season_to || suggestedSeason.value[1],
+  set: (value) => {
+    energyDraft.value.hot_water.heating_season_to = value
+    if (!energyDraft.value.hot_water.heating_season_from) energyDraft.value.hot_water.heating_season_from = suggestedSeason.value[0]
+  },
+})
+function shiftHalf(value, step) {
+  const all = seasonOptions.map((o) => o.value)
+  const index = all.indexOf(value)
+  if (index < 0) return value
+  return all[(index + step + all.length) % all.length]
+}
+const summerPeriodLabel = computed(() => {
+  if (energyDraft.value.hot_water.summer_fuel_period !== 'outside_heating') return 'Mai–September'
+  const [from, to] = hotWaterFuel.value.heatingSeason
+  return `außerhalb der Heizperiode (${heatingSeasonText([shiftHalf(to, 1), shiftHalf(from, -1)])})`
+})
 const existingPv = computed(() => energyDraft.value.existing_pv || {})
 const existingPvAge = computed(() => {
   const installYear = Number(existingPv.value.install_year)
@@ -1049,6 +1089,55 @@ const resolvedStrings = computed(() => {
       inputIndex: assignment?.inputIndex || null,
     }
   })
+})
+
+// ---- Strings je Fläche: Farben + Kennzahlen (06.12.26) ----
+const STRING_COLORS = ['#1d4ed8', '#ea580c', '#059669', '#9333ea', '#dc2626', '#0891b2', '#ca8a04', '#db2777']
+// Modul-Schlüssel 'flächenId|cell:r:c' bzw. 'flächenId|free:id' -> String-Index
+const moduleStringIndex = computed(() => {
+  const map = new Map()
+  for (const surface of planner.value.surfaces || []) {
+    const strings = resolvedStrings.value.filter((item) => item.surfaceId === surface.id)
+    if (strings.length < 2) continue
+    const modules = moduleKeysFromGrid(surfaceModuleGrid(planner.value, surface))
+    const chunks = splitModulesByStrings(modules, strings.map((item) => ({
+      modules: item.modules,
+      moduleKeys: item.moduleKeys,
+    })))
+    chunks.forEach((chunk, index) => {
+      for (const module of chunk) map.set(`${surface.id}|${module.key}`, index)
+    })
+  }
+  return map
+})
+function moduleStringColor(surfaceId, key, fallback = '#1d4ed8') {
+  const index = moduleStringIndex.value.get(`${surfaceId}|${key}`)
+  return index === undefined ? fallback : STRING_COLORS[index % STRING_COLORS.length]
+}
+const selectedSurfaceStrings = computed(() => {
+  const surface = selectedSurface.value
+  if (!surface) return []
+  const tMin = Number(props.site.design_min_temp_c ?? -20)
+  const tHot = Number(props.site.design_max_cell_temp_c ?? 70)
+  return resolvedStrings.value
+    .filter((item) => item.surfaceId === surface.id && Number(item.modules) > 0)
+    .map((item, index) => {
+      const module = normalizeModuleData(item.moduleType)
+      const n = Number(item.modules)
+      return {
+        key: item.key,
+        index,
+        color: STRING_COLORS[index % STRING_COLORS.length],
+        modules: n,
+        kwp: n * Number(module.wp || 0) / 1000,
+        vmpStc: module.vmp_v ? n * module.vmp_v : null,
+        vmpHot: vmpAtTemperature(module, n, tHot),
+        vocCold: vocColdVoltage(module, n, tMin),
+        tMin,
+        tHot,
+        mppt: item.assignment?.label || '',
+      }
+    })
 })
 
 const stringPlanKwp = computed(() => surfaceInfos.value.reduce((sum, info) => (
@@ -2214,6 +2303,91 @@ function cancelAutoLayout() {
   autoLayoutPreview.value = null
 }
 
+// ---- Variantenvergleich der Belegung (06.12.26) ----
+const layoutCompare = ref(null)
+const layoutCompareBusy = ref(false)
+function autoLayoutInput(overrides = {}) {
+  const roofSurfaces = planner.value.surfaces.filter((surface) => surface.kind === 'roof')
+  return {
+    surfaces: roofSurfaces,
+    moduleType: plannerModuleType.value,
+    inverter: autoLayoutInverter.value,
+    targetKwp: targetKwp.value,
+    targetMode: autoLayoutTargetMode.value,
+    site: props.site,
+    voltageLimit: voltageLimit.value,
+    surfaceYields: null,
+    maxPvPowerKwp: inverterPvLimit.value?.kwp ?? null,
+    maxPvPowerSource: inverterPvLimit.value?.source ?? null,
+    ...overrides,
+  }
+}
+async function compareLayoutVariants() {
+  if (!autoLayoutReady.value || layoutCompareBusy.value) return
+  if (mockMode.value) {
+    toast.info('Der Variantenvergleich braucht die Berechnung am Server – im Demo-Modus nicht verfügbar.')
+    return
+  }
+  layoutCompareBusy.value = true
+  try {
+    const wp = Number(plannerModuleType.value?.wp || 410)
+    const defs = [
+      { key: 'best', label: 'Beste Fläche zuerst', plan: buildAutoLayout(autoLayoutInput()) },
+      { key: 'split', label: 'Auf die Flächen aufgeteilt', plan: buildAutoLayout(autoLayoutInput({ strategy: 'balanced' })) },
+      { key: 'max', label: 'Wechselrichter ausreizen', plan: buildAutoLayout(autoLayoutInput({ targetMode: 'maximize', strategy: 'balanced' })) },
+    ]
+    const seen = new Set()
+    const unique = defs.filter((item) => {
+      const signature = item.plan.surfaces.map((row) => `${row.surfaceId}:${row.afterModules}`).join('|')
+      if (!item.plan.surfaces.some((row) => row.afterModules > 0) || seen.has(signature)) return false
+      seen.add(signature)
+      return true
+    })
+    if (!unique.length) {
+      toast.info('Keine gültige Belegung gefunden – siehe Hinweise beim Vorschlag.')
+      return
+    }
+    const layouts = unique.map((item) => ({
+      key: item.key,
+      label: item.label,
+      kwp_by_surface: Object.fromEntries(item.plan.surfaces
+        .filter((row) => row.afterModules > 0)
+        .map((row) => [row.surfaceId, row.afterModules * wp / 1000])),
+    }))
+    const saved = await persistEnergy()
+    if (!saved) throw new Error('Bedarf konnte nicht gespeichert werden.')
+    const result = await api.post('site/planner/compare-layouts', {
+      layouts,
+      planner: sizingPlannerPayload(),
+      battery_kwh: targetBatteryKwh.value || null,
+    }, { timeout: 120000 })
+    const plans = Object.fromEntries(unique.map((item) => [item.key, item.plan]))
+    const best = Math.max(...result.layouts.map((item) => item.savings_eur))
+    layoutCompare.value = {
+      ...result,
+      layouts: result.layouts.map((item) => ({
+        ...item,
+        plan: plans[item.key],
+        bestSavings: item.savings_eur >= best - 0.5,
+        surfaceText: plans[item.key].surfaces
+          .filter((row) => row.afterModules > 0)
+          .map((row) => `${row.compass} ${row.afterModules}`)
+          .join(' · '),
+      })),
+    }
+  } catch (error) {
+    layoutCompare.value = null
+    toast.error(error.message || 'Variantenvergleich nicht möglich.')
+  } finally {
+    layoutCompareBusy.value = false
+  }
+}
+function previewComparedLayout(item) {
+  if (!item?.plan) return
+  autoLayoutPreview.value = item.plan
+  toast.info(`„${item.label}“ als Vorschlag geladen – mit „Übernehmen“ bestätigen.`)
+}
+
 function applyAutoLayout() {
   const plan = autoLayoutPreview.value
   if (!plan) return
@@ -3182,8 +3356,8 @@ function handleSurfaceKeydown(event) {
   const moves = {
     ArrowLeft: [-step, 0],
     ArrowRight: [step, 0],
-    ArrowUp: [0, step],
-    ArrowDown: [0, -step],
+    ArrowUp: [0, -(surfacePreview.value?.sign ?? -1) * step],
+    ArrowDown: [0, (surfacePreview.value?.sign ?? -1) * step],
   }
   if (moves[key]) {
     event.preventDefault()
@@ -3455,7 +3629,7 @@ function eventToFace(event) {
     pt.x = Number(event.clientX) || 0
     pt.y = Number(event.clientY) || 0
     const local = pt.matrixTransform(matrix.inverse())
-    if (Number.isFinite(local.x) && Number.isFinite(local.y)) return [local.x, -local.y]
+    if (Number.isFinite(local.x) && Number.isFinite(local.y)) return [local.x, (preview.sign ?? -1) * local.y]
   }
   const rect = svg.getBoundingClientRect?.()
   if (!rect) return null
@@ -3463,7 +3637,7 @@ function eventToFace(event) {
   if (!(vw > 0) || !(vh > 0) || !(rect.width > 0) || !(rect.height > 0)) return null
   const x = vx + ((Number(event.clientX) || 0) - rect.left) / rect.width * vw
   const svgY = vy + ((Number(event.clientY) || 0) - rect.top) / rect.height * vh
-  return [x, -svgY]
+  return [x, (preview.sign ?? -1) * svgY]
 }
 
 function startObstacleDrag(obstacle, event) {
@@ -3815,23 +3989,37 @@ function removeSurface(surface) {
   }
 }
 
+// Vorzeichen für „oben First, unten Traufe“ (06.12.26): Bei älteren
+// Satteldach-Flächen läuft die Flächenkoordinate v vom First zur Traufe
+// (siehe surfacePlanProjection, „Legacy-Giebelfläche“). Dann darf die Ansicht
+// NICHT gespiegelt werden, sonst liegen Dachfenster/Kamin seitenverkehrt.
+// Rückgabe: SVG-y = sign × v  (−1 = v läuft hangaufwärts, +1 = hangabwärts).
+function faceSvgSign(surface, frame = surfaceFrame(surface)) {
+  const azimuth = Number(surface?.azimuth)
+  if (surface?.kind !== 'roof' || !Number.isFinite(azimuth) || !frame?.ey) return -1
+  const up = [-Math.sin(azimuth * Math.PI / 180), -Math.cos(azimuth * Math.PI / 180)]
+  const eyUpslope = frame.ey[0] * up[0] + frame.ey[1] * up[1]
+  return eyUpslope < -0.5 ? 1 : -1
+}
+
 const surfacePreview = computed(() => {
   const surface = selectedSurface.value
   if (!surface) return null
   const frame = surfaceFrame(surface)
+  const sign = faceSvgSign(surface, frame)
   const grid = selectedGrid.value
   const faceHeight = Math.max(frame.height, 0.5)
-  // Flächen-y läuft von der Traufe (0) zum First, im SVG nach unten. Für die
-  // Ansicht "oben First, unten Traufe" wird die y-Achse gespiegelt.
-  const toSvg = (u, v) => [u, -v]
+  // Normalfall: Flächen-y läuft von der Traufe (0) zum First → gespiegelt.
+  // Ältere Satteldach-Flächen (v vom First weg) bleiben ungespiegelt.
+  const toSvg = (u, v) => [u, sign * v]
   const points = frame.facePoints.map(([u, v]) => toSvg(u, v).join(',')).join(' ')
   const gap = grid?.cellWidth
     ? Math.min(grid.cellWidth, grid.cellHeight) * 0.04
     : 0
   const modules = (grid?.cells || []).slice(0, 4000).map((cell) => {
     const x = cell.x + gap / 2
-    // Rechteck-Oberkante: die höhere v-Kante liegt nach dem Spiegeln oben.
-    const y = -(cell.y + cell.height) + gap / 2
+    // Rechteck-Oberkante im SVG (je nach Laufrichtung von v).
+    const y = (sign < 0 ? -(cell.y + cell.height) : cell.y) + gap / 2
     const width = Math.max(0.02, cell.width - gap)
     const height = Math.max(0.02, cell.height - gap)
     return {
@@ -3905,7 +4093,8 @@ const surfacePreview = computed(() => {
   const maxV = Math.max(faceHeight, ...allV)
   const pad = Math.max(0.2, Math.max(maxU - minU, maxV - minV) * 0.04)
   return {
-    viewBox: `${minU - pad} ${-maxV - pad} ${maxU - minU + pad * 2} ${maxV - minV + pad * 2}`,
+    viewBox: `${minU - pad} ${(sign < 0 ? -maxV : minV) - pad} ${maxU - minU + pad * 2} ${maxV - minV + pad * 2}`,
+    sign,
     points,
     modules,
     obstacles,
@@ -3965,7 +4154,7 @@ const shadowOverlay = computed(() => {
   if (!showShadow.value || !shadowPreview.value) return []
   return shadowPreview.value.polygons.map((item) => ({
     ...item,
-    points: item.polygon.map(([u, v]) => `${u},${-v}`).join(' '),
+    points: item.polygon.map(([u, v]) => `${u},${(surfacePreview.value?.sign ?? -1) * v}`).join(' '),
   }))
 })
 
@@ -4624,7 +4813,8 @@ const printSurfaces = computed(() => planner.value.surfaces.map((surface) => {
   const faceHeight = Math.max(frame.height, 0.5)
   const grid = surfaceModuleGrid(planner.value, surface)
   // Druck = dieselbe Ansicht wie am Bildschirm: First oben, Traufe unten.
-  const toSvg = (u, v) => [u, -v]
+  const sign = faceSvgSign(surface, frame)
+  const toSvg = (u, v) => [u, sign * v]
   const gap = grid.cellWidth ? Math.min(grid.cellWidth, grid.cellHeight) * 0.04 : 0
   const modules = grid.cells.slice(0, 4000).map((cell) => {
     const width = Math.max(0.02, cell.width - gap)
@@ -4632,7 +4822,7 @@ const printSurfaces = computed(() => planner.value.surfaces.map((surface) => {
     return {
       ...cell,
       x: cell.x + gap / 2,
-      y: -(cell.y + cell.height) + gap / 2,
+      y: (sign < 0 ? -(cell.y + cell.height) : cell.y) + gap / 2,
       width,
       height,
       shadow: printShadowEntry(surface.id, `cell:${cell.row}:${cell.col}`),
@@ -4691,7 +4881,7 @@ const printSurfaces = computed(() => planner.value.surfaces.map((surface) => {
     frame,
     faceHeight,
     points: frame.facePoints.map(([u, v]) => toSvg(u, v).join(',')).join(' '),
-    viewBox: `${minU - pad} ${-maxV - pad} ${width + pad * 2} ${height + pad * 2}`,
+    viewBox: `${minU - pad} ${(sign < 0 ? -maxV : minV) - pad} ${width + pad * 2} ${height + pad * 2}`,
     modules,
     obstacles,
     freeModules,
@@ -5109,6 +5299,114 @@ const proposalTexts = computed(() => {
 // ---------------------------------------------------------------------------
 const PLAN_W = 540
 const PLAN_H = 380
+
+// ---- Luftbild unter der Draufsicht (06.12.26) ----
+function readStoredFlag(key, fallback) {
+  try {
+    const value = window.localStorage.getItem(key)
+    return value === null ? fallback : value === '1'
+  } catch {
+    return fallback
+  }
+}
+const showAerial = ref(readStoredFlag('solarsicht.planAerial', true))
+const aerialModuleOpacity = ref(0.55)
+watch(showAerial, (value) => {
+  try { window.localStorage.setItem('solarsicht.planAerial', value ? '1' : '0') } catch { /* optional */ }
+})
+const aerialTiles = computed(() => {
+  const plan = housePlan.value
+  const polygon = planner.value.own_building?.polygon
+  if (!plan || !polygon || polygon.length < 3) return { images: [], attribution: '' }
+  return aerialTilesForPlan(plan, polygonCentroid(polygon), { direct: forceMock() })
+})
+const aerialActive = computed(() => showAerial.value && aerialTiles.value.images.length > 0)
+// Kleines Luftbild neben der Modulansicht (ohne Module darüber).
+const THUMB_W = 260
+const THUMB_H = 220
+const thumbOutline = ref(true)
+const thumbPlan = computed(() => {
+  const polygon = planner.value.own_building?.polygon
+  if (!polygon || polygon.length < 3) return null
+  const center = polygonCentroid(polygon)
+  const local = polygon.map((point) => latLonToXY(point[0], point[1], center.lat, center.lon))
+  const layout = planViewLayout(local.map((point) => [point.x, point.y]), THUMB_W, THUMB_H, 14)
+  if (!layout) return null
+  return {
+    width: THUMB_W,
+    height: THUMB_H,
+    scale: layout.scale,
+    sx: layout.sx,
+    sy: layout.sy,
+    points: local.map((point) => layout.project([point.x, point.y])),
+  }
+})
+const thumbAerial = computed(() => {
+  const plan = thumbPlan.value
+  const polygon = planner.value.own_building?.polygon
+  if (!plan || !polygon || polygon.length < 3) return { images: [], attribution: '' }
+  return aerialTilesForPlan(plan, polygonCentroid(polygon), { direct: forceMock() })
+})
+
+// Hindernis per Klick aufs Luftbild setzen (Schritt „Dach“).
+const obstaclePresetKey = ref('skylight-78')
+const obstaclePlanSvgRef = ref(null)
+function svgPointFromEvent(svg, event) {
+  if (!svg) return null
+  const point = svg.createSVGPoint()
+  point.x = event.clientX
+  point.y = event.clientY
+  const matrix = svg.getScreenCTM()
+  if (!matrix) return null
+  const local = point.matrixTransform(matrix.inverse())
+  return [local.x, local.y]
+}
+function placeObstacleFromPlan(event) {
+  const plan = housePlan.value
+  const svgPoint = svgPointFromEvent(obstaclePlanSvgRef.value, event)
+  if (!plan || !svgPoint) return
+  const preset = OBSTACLE_PRESETS.find((item) => item.key === obstaclePresetKey.value) || OBSTACLE_PRESETS[0]
+  for (const surface of planner.value.surfaces) {
+    if (surface.kind !== 'roof' || !(surface.polygon_local?.length >= 3)) continue
+    const planPoly = roofPlans.value[surface.id] || surface.polygon_local
+    const pxPoly = planPoly.map((point) => [plan.sx(point[0]), plan.sy(point[1])])
+    if (!pointInPolygon(svgPoint, pxPoly)) continue
+    const projector = planFaceProjector(plan, surface, roofPlans.value[surface.id])
+    const inverse = projector ? invertProjector(projector.project) : null
+    if (!inverse) continue
+    const [u, v] = inverse(svgPoint[0], svgPoint[1])
+    const width = Math.max(0.05, Number(preset.width_m) || 0.5)
+    const height = Math.max(0.05, Number(preset.height_m) || 0.5)
+    pushUndo(surface)
+    surface.roof_obstacles = [
+      ...(surface.roof_obstacles || []),
+      {
+        id: uid('obstacle'),
+        kind: preset.kind,
+        label: preset.kind === 'other' ? 'Hindernis' : preset.label.split(' ')[0],
+        x_m: roundTo(u - width / 2, 2),
+        y_m: roundTo(v - height / 2, 2),
+        width_m: width,
+        height_m: height,
+        margin_m: 0.2,
+        height_above_roof_m: roundTo(Math.max(0, Math.min(10, Number(preset.height_above_roof_m) || 0)), 2),
+      },
+    ]
+    selectedSurfaceId.value = surface.id
+    toast.success(`${preset.label.split(' ')[0]} auf „${surface.name}“ gesetzt – Feinheiten in Schritt 5.`)
+    return
+  }
+  toast.info('Bitte auf eine Dachfläche klicken.')
+}
+function removeObstacleById(surfaceId, obstacleId) {
+  const surface = planner.value.surfaces.find((item) => item.id === surfaceId)
+  if (!surface) return
+  pushUndo(surface)
+  surface.roof_obstacles = (surface.roof_obstacles || []).filter((item) => item.id !== obstacleId)
+}
+const allRoofObstacles = computed(() => planner.value.surfaces.flatMap((surface) => (
+  (surface.roof_obstacles || []).map((obstacle) => ({ surface, obstacle }))
+)))
 
 const housePlan = computed(() => {
   const polygon = planner.value.own_building.polygon
@@ -6100,8 +6398,49 @@ function close() {
                       Weiß ich nicht – Feld leer lassen
                     </button>
                   </label>
+                  <div class="block sm:col-span-2">
+                    <span class="label mb-1 text-[10px]">Heizbetrieb (Heizung läuft) von – bis</span>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <select v-model="seasonFrom" class="input input-sm w-auto">
+                        <option v-for="option in seasonOptions" :key="'f' + option.value" :value="option.value">{{ option.label }}</option>
+                      </select>
+                      <span class="text-[10px] text-faint">bis</span>
+                      <select v-model="seasonTo" class="input input-sm w-auto">
+                        <option v-for="option in seasonOptions" :key="'t' + option.value" :value="option.value">{{ option.label }}</option>
+                      </select>
+                      <button
+                        v-if="energyDraft.hot_water.heating_season_from"
+                        type="button"
+                        class="text-[9.5px] font-semibold text-accent-700 dark:text-accent-300"
+                        @click="energyDraft.hot_water.heating_season_from = null; energyDraft.hot_water.heating_season_to = null"
+                      >
+                        Vorschlag verwenden
+                      </button>
+                    </div>
+                    <span class="mt-1 block text-[9px] leading-snug text-faint">
+                      <template v-if="!energyDraft.hot_water.heating_season_from">
+                        Vorschlag für deinen Standort: {{ heatingSeasonText(suggestedSeason) }} (aus Seehöhe und Lage;
+                        die Berechnung nimmt die Temperaturen deines Orts). Ändere es, wenn bei dir länger oder kürzer geheizt wird.
+                      </template>
+                      <template v-else>Deine Angabe: {{ heatingSeasonText([energyDraft.hot_water.heating_season_from, energyDraft.hot_water.heating_season_to]) }}.</template>
+                    </span>
+                  </div>
                   <label class="block">
-                    <span class="label mb-1 text-[10px]">Verbrauch Mai–September ({{ hotWaterFuel.unit }}, optional)</span>
+                    <span class="label mb-1 text-[10px]">Verbrauch {{ summerPeriodLabel }} ({{ hotWaterFuel.unit }}, optional)</span>
+                    <div class="mb-1 inline-flex rounded-lg border border-line p-0.5 text-[9.5px]">
+                      <button
+                        type="button"
+                        class="rounded-md px-2 py-0.5"
+                        :class="energyDraft.hot_water.summer_fuel_period !== 'outside_heating' ? 'bg-accent-600 text-white' : 'text-muted'"
+                        @click="energyDraft.hot_water.summer_fuel_period = 'may_sep'"
+                      >Mai–September</button>
+                      <button
+                        type="button"
+                        class="rounded-md px-2 py-0.5"
+                        :class="energyDraft.hot_water.summer_fuel_period === 'outside_heating' ? 'bg-accent-600 text-white' : 'text-muted'"
+                        @click="energyDraft.hot_water.summer_fuel_period = 'outside_heating'"
+                      >außerhalb der Heizperiode</button>
+                    </div>
                     <input
                       v-model.number="energyDraft.hot_water.summer_fuel_quantity"
                       type="number"
@@ -6113,8 +6452,10 @@ function close() {
                       placeholder="falls bekannt"
                     />
                     <span class="mt-1 block text-[9px] leading-snug text-faint">
-                      Nur wenn du ihn kennst. Mai und September zählen zu 50 % als Warmwasser,
-                      Juni–August voll.
+                      Nur wenn du den <b>Verbrauch</b> in dieser Zeit wirklich kennst (z. B. Füllstand im Bunker
+                      gemessen). <b>Liefer- oder Nachfüllmengen eignen sich nicht</b> – dann einfach leer lassen,
+                      die Rechnung stimmt trotzdem: Den Warmwasserbedarf rechnen wir aus der Personenzahl, den
+                      Jahresverbrauch nimmst du aus den Lieferungen.
                     </span>
                   </label>
                   <label class="flex items-start gap-2 rounded-lg border border-line bg-card/60 p-2 text-[10.5px] text-ink">
@@ -6161,14 +6502,12 @@ function close() {
                   <template v-if="hotWaterFuel.heatingIncludesHotWater">
                     Davon ca. <b class="text-ink">{{ formatKwh(hotWaterFuel.dhwKwh, 0) }}</b> Warmwasser
                     ({{ nf(hotWaterFuel.dhwShare * 100, 0) }} %).
-                    <span v-if="hotWaterFuel.demandSource === 'summer_fuel'">
-                      Im Sommer (Mai–Sept) verbrauchst du ca.
-                      {{ nf(hotWaterFuel.summerQuantity, 2) }} {{ hotWaterFuel.unit }}; davon ca.
-                      {{ nf(hotWaterFuel.summerDhwUnits, 2) }} {{ hotWaterFuel.unit }} nur fürs Warmwasser.
-                    </span>
-                    <span v-else>
-                      Den Warmwasser-Anteil schätzen wir aus der Personenzahl, weil kein
-                      Sommer-Verbrauch angegeben ist.
+                    Den Warmwasserbedarf rechnen wir aus der Personenzahl.
+                    <span v-if="hotWaterFuel.demandSource === 'persons_summer_fuel'">
+                      Außerhalb der Heizperiode ({{ hotWaterFuel.nonHeatingDays }} Tage) verbrennt dein Kessel
+                      ca. {{ nf(hotWaterFuel.summerDhwUnits, 2) }} {{ hotWaterFuel.unit }} nur fürs Warmwasser –
+                      davon kommen nur ca. <b class="text-ink">{{ nf((hotWaterFuel.impliedSummerEfficiency || 0) * 100, 0) }} %</b>
+                      als Warmwasser an. Bleibt der Kessel dank PV in dieser Zeit aus, sparst du genau diesen Brennstoff.
                     </span>
                   </template>
                   <template v-else>
@@ -6597,6 +6936,19 @@ function close() {
                 </div>
                 <span class="text-[9.5px] leading-relaxed text-faint">
                   Ausgelegt auf einen mittleren Wintertag der ganzen Wohnung – keine USV-Garantie.
+                </span>
+              </div>
+              <div class="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-raised/30 px-2.5 py-2">
+                <span class="text-[10.5px] font-semibold text-ink">Akkusystem:</span>
+                <div class="segmented" role="group" aria-label="Akkusystem">
+                  <button type="button" :aria-pressed="(energyDraft.goal.battery_system || 'auto') === 'auto'" @click="energyDraft.goal.battery_system = 'auto'">Egal</button>
+                  <button type="button" :aria-pressed="energyDraft.goal.battery_system === 'low_voltage'" @click="energyDraft.goal.battery_system = 'low_voltage'">Niedervolt</button>
+                  <button type="button" :aria-pressed="energyDraft.goal.battery_system === 'high_voltage'" @click="energyDraft.goal.battery_system = 'high_voltage'">Hochvolt</button>
+                </div>
+                <span class="text-[9.5px] leading-relaxed text-faint">
+                  <template v-if="energyDraft.goal.battery_system === 'low_voltage'">Empfohlen werden nur übliche Niedervolt-Größen: 10, 15, 30, 45 kWh (15-kWh-Blöcke).</template>
+                  <template v-else-if="energyDraft.goal.battery_system === 'high_voltage'">Hochvolt-Speicher wachsen in 5-kWh-Modulen: 5, 10, 15 … 25, 30, 35 kWh.</template>
+                  <template v-else>Empfohlen werden kaufbare Größen in 5-kWh-Stufen. Niedervolt (15-kWh-Blöcke) oder Hochvolt kannst du festlegen.</template>
                 </span>
               </div>
             </div>
@@ -7572,6 +7924,77 @@ function close() {
             </div>
           </div>
         </div>
+
+        <div v-if="housePlan && planSurfaceAreas.length" class="rounded-xl border border-line bg-card p-3">
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-semibold text-ink">Was ist auf dem Dach?</h3>
+              <p class="help mt-0.5">
+                Dachfenster, Kamin, Lüfter, Sat-Schüssel … jetzt eintragen – dann lässt die automatische
+                Belegung diese Stellen gleich frei. Typ wählen und im Luftbild auf die Stelle klicken.
+              </p>
+            </div>
+            <label class="inline-flex items-center gap-1.5 text-[10.5px] text-muted">
+              <input v-model="showAerial" type="checkbox" class="h-3.5 w-3.5 rounded accent-accent-600" />
+              Luftbild
+            </label>
+          </div>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <button
+              v-for="preset in OBSTACLE_PRESETS"
+              :key="preset.key"
+              type="button"
+              class="rounded-full border px-2.5 py-1 text-[10.5px] font-semibold"
+              :class="obstaclePresetKey === preset.key ? 'border-accent-600 bg-accent-600 text-white' : 'border-line text-muted hover:text-ink'"
+              @click="obstaclePresetKey = preset.key"
+            >
+              {{ preset.label }}
+            </button>
+          </div>
+          <svg
+            ref="obstaclePlanSvgRef"
+            :viewBox="`0 0 ${PLAN_W} ${PLAN_H}`"
+            class="mt-2 block w-full cursor-crosshair rounded-lg bg-raised/40"
+            :class="aerialActive ? 'max-h-[460px]' : 'max-h-[320px]'"
+            role="img"
+            aria-label="Draufsicht zum Eintragen von Dachhindernissen"
+            @click="placeObstacleFromPlan"
+          >
+            <template v-if="aerialActive">
+              <image v-for="tile in aerialTiles.images" :key="`o-${tile.key}`" :href="tile.href" :x="tile.x" :y="tile.y" :width="tile.width" :height="tile.height" preserveAspectRatio="none" />
+            </template>
+            <polygon :points="housePlan.points.map((point) => point.join(',')).join(' ')" :fill="aerialActive ? 'none' : '#e2e8f0'" stroke="#475569" stroke-width="2" />
+            <polygon
+              v-for="area in planSurfaceAreas"
+              :key="`o-${area.id}`"
+              :points="area.points"
+              :fill="area.color"
+              :fill-opacity="aerialActive ? 0.12 : 0.3"
+              :stroke="area.color"
+              stroke-width="1.5"
+            />
+            <g v-for="obstacle in planObstacles" :key="`o-obstacle-${obstacle.id}`">
+              <polygon :points="obstacle.points" fill="#ef4444" fill-opacity="0.45" stroke="#b91c1c" stroke-width="1.2" />
+              <text :x="obstacle.cx" :y="obstacle.cy - 6" text-anchor="middle" class="fill-red-900 text-[8px] font-semibold dark:fill-red-100" style="paint-order: stroke; stroke: white; stroke-width: 2px">{{ obstacle.title }}</text>
+            </g>
+            <line v-for="(ridge, ridgeIndex) in planRidges" :key="`o-ridge-${ridgeIndex}`" :x1="ridge.x1" :y1="ridge.y1" :x2="ridge.x2" :y2="ridge.y2" stroke="#0f172a" stroke-width="2" />
+          </svg>
+          <p class="mt-1 text-[9.5px] leading-snug text-faint">
+            <template v-if="aerialActive">{{ aerialTiles.attribution }} · </template>
+            Das Luftbild ist fast senkrecht von oben aufgenommen; bei steilen Dächern weicht es um einige Dezimeter ab.
+            Position, Größe und Höhe (für den Schatten) feinjustierst du in Schritt 5.
+          </p>
+          <ul v-if="allRoofObstacles.length" class="mt-2 flex flex-wrap gap-1.5">
+            <li
+              v-for="item in allRoofObstacles"
+              :key="`ol-${item.obstacle.id}`"
+              class="inline-flex items-center gap-1.5 rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[10px] text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200"
+            >
+              {{ item.obstacle.label || 'Hindernis' }} · {{ item.surface.name }}
+              <button type="button" class="font-bold" :title="'Entfernen'" @click="removeObstacleById(item.surface.id, item.obstacle.id)">×</button>
+            </li>
+          </ul>
+        </div>
       </section>
 
       <!-- Schritt 4: Modul & Wechselrichter -->
@@ -8073,16 +8496,69 @@ function close() {
                 runden auf gültige Strings. Erst „Übernehmen“ ändert die Belegung – „Abbrechen“ lässt alles, wie es ist.
               </p>
             </div>
-            <button
-              type="button"
-              class="btn-secondary btn-sm"
-              :disabled="!autoLayoutReady || autoLayoutBusy"
-              @click="previewAutoLayout"
-            >
-              <AppIcon v-if="autoLayoutBusy" name="refresh" :size="13" class="animate-spin" />
-              <AppIcon v-else name="modules" :size="13" />
-              Dach nach Vorschlag belegen
-            </button>
+            <div class="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                class="btn-secondary btn-sm"
+                :disabled="!autoLayoutReady || layoutCompareBusy"
+                title="Rechnet mehrere Belegungen mit deinem Verbrauch, Akku und E-Auto durch"
+                @click="compareLayoutVariants"
+              >
+                <AppIcon v-if="layoutCompareBusy" name="refresh" :size="13" class="animate-spin" />
+                <AppIcon v-else name="compare" :size="13" />
+                Varianten vergleichen
+              </button>
+              <button
+                type="button"
+                class="btn-secondary btn-sm"
+                :disabled="!autoLayoutReady || autoLayoutBusy"
+                @click="previewAutoLayout"
+              >
+                <AppIcon v-if="autoLayoutBusy" name="refresh" :size="13" class="animate-spin" />
+                <AppIcon v-else name="modules" :size="13" />
+                Dach nach Vorschlag belegen
+              </button>
+            </div>
+          </div>
+          <div v-if="layoutCompare" class="mt-2 overflow-x-auto rounded-lg border border-line">
+            <table class="w-full min-w-[640px] text-[10.5px]">
+              <thead class="bg-raised/50 text-left text-faint">
+                <tr>
+                  <th class="px-2 py-1.5 font-semibold">Variante</th>
+                  <th class="px-2 py-1.5 font-semibold">Module</th>
+                  <th class="px-2 py-1.5 text-right font-semibold">kWp</th>
+                  <th class="px-2 py-1.5 text-right font-semibold">Ertrag/Jahr</th>
+                  <th class="px-2 py-1.5 text-right font-semibold">Eigenverbr.</th>
+                  <th class="px-2 py-1.5 text-right font-semibold">Autarkie</th>
+                  <th class="px-2 py-1.5 text-right font-semibold">Ersparnis/Jahr</th>
+                  <th class="px-2 py-1.5 text-right font-semibold" title="Mittlerer PV-Ertrag 17–21 Uhr je Tag">Abend Frühj./Herbst</th>
+                  <th class="px-2 py-1.5 text-right font-semibold" title="Mittlerer PV-Ertrag 17–21 Uhr je Tag">Abend Sommer</th>
+                  <th class="px-2 py-1.5" />
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="item in layoutCompare.layouts" :key="`cmp-${item.key}`" class="border-t border-line" :class="item.bestSavings ? 'bg-accent-50/60 dark:bg-accent-900/15' : ''">
+                  <td class="px-2 py-1.5 font-semibold text-ink">{{ item.label }}<span v-if="item.bestSavings" class="ml-1 text-accent-700 dark:text-accent-300">★</span></td>
+                  <td class="px-2 py-1.5 text-muted">{{ item.surfaceText }}</td>
+                  <td class="px-2 py-1.5 text-right">{{ nf(item.kwp, 1) }}</td>
+                  <td class="px-2 py-1.5 text-right">{{ formatKwh(item.annual_pv_kwh, 0) }}</td>
+                  <td class="px-2 py-1.5 text-right">{{ nf(item.self_consumption * 100, 0) }} %</td>
+                  <td class="px-2 py-1.5 text-right">{{ nf(item.autarky * 100, 0) }} %</td>
+                  <td class="px-2 py-1.5 text-right font-semibold text-ink">{{ formatEur(item.savings_eur) }}</td>
+                  <td class="px-2 py-1.5 text-right">{{ nf(item.evening_shoulder_kwh_day, 1) }} kWh</td>
+                  <td class="px-2 py-1.5 text-right">{{ nf(item.evening_summer_kwh_day, 1) }} kWh</td>
+                  <td class="px-2 py-1.5 text-right">
+                    <button type="button" class="btn-secondary btn-xs" @click="previewComparedLayout(item)">Anzeigen</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <p class="border-t border-line px-2 py-1.5 text-[9.5px] leading-snug text-faint">
+              Stündlich gerechnet mit deinem Verbrauch (inkl. E-Auto und Warmwasser), Akku {{ nf(layoutCompare.battery_kwh, 0) }} kWh,
+              Strompreis {{ nf(layoutCompare.retail_ct_kwh, 1) }} ct, Einspeisung {{ nf(layoutCompare.feed_in_ct_kwh, 1) }} ct, typisches Wetterjahr.
+              „Abend“ = PV-Ertrag 17–21 Uhr im Tagesmittel. ★ = höchste Ersparnis. Ohne Investitionskosten – mehr Module kosten mehr.
+              „Anzeigen“ lädt die Belegung als Vorschlag; erst „Übernehmen“ ändert etwas.
+            </p>
           </div>
           <div class="mt-2 flex flex-wrap items-center gap-1.5" role="group" aria-label="Ziel für den Belegungsvorschlag">
             <button
@@ -8114,9 +8590,24 @@ function close() {
               </template>
             </span>
           </div>
-          <p v-if="!autoLayoutReady" class="mt-2 rounded-lg border border-dashed border-line bg-raised/30 px-2.5 py-2 text-[10.5px] leading-relaxed text-faint">
-            Noch nicht möglich – es fehlt: {{ autoLayoutMissing.join(' · ') }}.
-          </p>
+          <div v-if="!autoLayoutReady" class="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-2 text-[10.5px] leading-relaxed text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/25 dark:text-amber-200">
+            <span class="min-w-0 flex-1">
+              Noch nicht möglich – es fehlt: {{ autoLayoutMissing.join(' · ') }}.
+              <template v-if="autoLayoutTargetMode !== 'maximize' && !(targetKwp > 0)">
+                Alternativ: „Wechselrichter ausreizen“ braucht kein Ziel.
+              </template>
+            </span>
+            <button
+              v-if="autoLayoutTargetMode !== 'maximize' && !(targetKwp > 0) && step1Result?.recommendation && !step1RecoStale"
+              type="button"
+              class="btn-primary btn-xs"
+              :disabled="applyingVariant"
+              @click="applyStep1Suggestion"
+            >
+              <AppIcon name="check" :size="12" />
+              Berechneten Vorschlag übernehmen ({{ nf(Number(step1Result.recommendation?.pv_kwp?.base || 0), 1) }} kWp)
+            </button>
+          </div>
           <p v-else-if="inverterPvLimitText" class="mt-2 text-[10.5px] leading-relaxed text-muted">
             {{ inverterPvLimitText }}
           </p>
@@ -8327,6 +8818,32 @@ function close() {
                 </button>
               </div>
             </div>
+
+            <div v-if="thumbPlan && thumbAerial.images.length" class="sticky top-2 rounded-xl border border-line bg-card p-2">
+              <div class="mb-1 flex items-center justify-between gap-2">
+                <p class="text-[11px] font-semibold text-ink">Luftbild deines Dachs</p>
+                <label class="inline-flex items-center gap-1 text-[9.5px] text-muted">
+                  <input v-model="thumbOutline" type="checkbox" class="h-3 w-3 rounded accent-accent-600" />
+                  Umriss
+                </label>
+              </div>
+              <svg :viewBox="`0 0 ${THUMB_W} ${THUMB_H}`" class="block w-full rounded-lg" role="img" aria-label="Luftbild des Dachs (Norden oben)">
+                <image v-for="tile in thumbAerial.images" :key="`t-${tile.key}`" :href="tile.href" :x="tile.x" :y="tile.y" :width="tile.width" :height="tile.height" preserveAspectRatio="none" />
+                <polygon
+                  v-if="thumbOutline"
+                  :points="thumbPlan.points.map((point) => point.join(',')).join(' ')"
+                  fill="none"
+                  stroke="#facc15"
+                  stroke-width="1"
+                  stroke-dasharray="3 2"
+                />
+              </svg>
+              <p class="mt-1 text-[9px] leading-snug text-faint">
+                Norden oben, wie die Draufsicht. Dachfenster, Kamin oder Lüfter hier suchen und in der
+                Modulansicht das Modul darüber anklicken (= weglassen) – oder in Schritt 3 als Hindernis eintragen.
+                {{ thumbAerial.attribution }}
+              </p>
+            </div>
           </div>
 
           <div v-if="selectedSurface && selectedGrid" class="space-y-3">
@@ -8503,6 +9020,33 @@ function close() {
                 </p>
               </div>
             </div>
+            <div v-if="selectedSurfaceStrings.length" class="grid gap-2" :class="selectedSurfaceStrings.length > 1 ? 'sm:grid-cols-2' : ''">
+              <div
+                v-for="item in selectedSurfaceStrings"
+                :key="`sum-${item.key}`"
+                class="rounded-lg border border-line bg-card p-2"
+              >
+                <p class="flex items-center gap-1.5 text-[10.5px] font-semibold text-ink">
+                  <span class="inline-block h-3 w-3 rounded-sm" :style="{ background: item.color }" />
+                  String {{ item.index + 1 }}<span v-if="item.mppt" class="font-normal text-faint">· {{ item.mppt }}</span>
+                </p>
+                <p class="mt-1 text-[11px] text-ink">
+                  <b>{{ item.modules }}</b> Module · <b>{{ nf(item.kwp, 2) }}</b> kWp
+                </p>
+                <p class="mt-0.5 text-[10.5px] leading-snug text-muted">
+                  <template v-if="item.vmpStc">
+                    Stringspannung (MPP) ca. <b class="text-ink">{{ nf(item.vmpStc, 0) }} V</b> bei 25 °C,
+                    {{ nf(item.vmpHot, 0) }} V bei {{ item.tHot }} °C Zelle ·
+                  </template>
+                  <template v-if="item.vocCold">Leerlauf max. <b class="text-ink">{{ nf(item.vocCold, 0) }} V</b> bei {{ item.tMin }} °C</template>
+                  <template v-if="!item.vmpStc && !item.vocCold">Spannung: Moduldaten (Voc/Vmp) fehlen.</template>
+                </p>
+              </div>
+            </div>
+            <p v-if="selectedSurfaceStrings.length > 1" class="-mt-1 text-[9.5px] text-faint">
+              Die Farben der Module zeigen, welches Modul zu welchem String gehört (Vorschlag reihenweise – in
+              „Strings auf Anschlüsse verteilen“ änderbar).
+            </p>
             <p v-if="!selectedGrid.fits" class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[11px] leading-relaxed text-red-700 dark:border-red-900/50 dark:bg-red-950/25 dark:text-red-300">
               Die Module sind {{ fmt(selectedGrid.gridWidth) }} × {{ fmt(selectedGrid.gridHeight) }} m groß,
               die Fläche bietet {{ fmt(selectedGrid.availableWidth) }} × {{ fmt(selectedGrid.availableHeight) }} m.
@@ -8524,7 +9068,7 @@ function close() {
                   class="cursor-pointer"
                   @click="selectSurface(area.id)"
                 ><title>{{ planner.surfaces.find((surface) => surface.id === area.id)?.name || 'Fläche' }} – anklicken zum Auswählen</title></polygon>
-                <polygon v-for="module in planModules" :key="`m3-${module.key}`" :points="module.points" :fill="module.freeId && module.valid === false ? '#ef4444' : '#1d4ed8'" fill-opacity="0.85" stroke="#ffffff" stroke-opacity="0.6" stroke-width="0.6" class="cursor-pointer" @click="module.freeId ? selectPlanFreeModule(module) : togglePlanModule(module)" />
+                <polygon v-for="module in planModules" :key="`m3-${module.key}`" :points="module.points" :fill="module.freeId && module.valid === false ? '#ef4444' : moduleStringColor(module.surfaceId, module.freeId ? `free:${module.freeId}` : `cell:${module.row}:${module.col}`)" fill-opacity="0.85" stroke="#ffffff" stroke-opacity="0.6" stroke-width="0.6" class="cursor-pointer" @click="module.freeId ? selectPlanFreeModule(module) : togglePlanModule(module)" />
                 <g v-for="obstacle in planObstacles" :key="`m3-obstacle-${obstacle.id}`">
                   <polygon :points="obstacle.points" fill="#ef4444" fill-opacity="0.3" stroke="#b91c1c" stroke-width="1" stroke-dasharray="2 1.5" />
                   <text :x="obstacle.cx" :y="obstacle.cy" text-anchor="middle" class="fill-red-900 text-[7px] font-semibold dark:fill-red-100">{{ obstacle.title }}</text>
@@ -8583,7 +9127,7 @@ function close() {
                     :y="module.y"
                     :width="module.width"
                     :height="module.height"
-                    fill="#1d4ed8"
+                    :fill="moduleStringColor(selectedSurface.id, `cell:${module.row}:${module.col}`)"
                     fill-opacity="0.78"
                     :stroke="shadowStroke(module.shadow) || '#ffffff'"
                     :stroke-width="module.shadow && module.shadow.level !== 'none' ? 0.07 : 0.02"

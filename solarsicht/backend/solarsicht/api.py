@@ -62,7 +62,7 @@ from .planning_defaults import (
     planning_defaults,
 )
 from .scheduler import ForecastService, Scheduler
-from .sizing import apply_sizing_result, simulate_sizing
+from .sizing import apply_sizing_result, compare_layouts, simulate_sizing
 from .snow import UnknownMpptError, apply_manual_snow
 from .storage import Storage, default_data_dir
 from .string_check import check_site_strings
@@ -2205,6 +2205,44 @@ def create_app(
         if payload is None or payload.roof_limit:
             request.app.state.sizing_results[site.id] = result
         return result
+
+    @app.post("/api/site/planner/compare-layouts")
+    async def planner_compare_layouts(
+        request: Request,
+        payload: dict[str, Any] = Body(...),
+    ) -> dict[str, Any]:
+        """Belegungs-Varianten mit Lastprofil/Akku vergleichen (ändert nichts)."""
+
+        storage = request.app.state.storage
+        site = storage.get_site()
+        # Der Planer arbeitet mit einem ungespeicherten Entwurf: Planer/Bedarf
+        # aus der Anfrage verwenden, wenn mitgeschickt.
+        if isinstance(payload, dict) and (payload.get("planner") or payload.get("energy")):
+            from .config_model import EnergyDemand as _Energy, PlannerConfig as _Planner  # noqa: PLC0415
+
+            site = site.model_copy(deep=True)
+            try:
+                if payload.get("planner"):
+                    site.planner = _Planner.model_validate(payload["planner"])
+                if payload.get("energy"):
+                    site.energy = _Energy.model_validate(payload["energy"])
+            except Exception as exc:  # noqa: BLE001 - Eingabefehler melden
+                raise HTTPException(422, detail=f"Ungültige Planerdaten: {exc}") from exc
+        layouts = payload.get("layouts") if isinstance(payload, dict) else None
+        if not isinstance(layouts, list) or not layouts or len(layouts) > 6:
+            raise HTTPException(422, detail="1–6 Varianten erwartet")
+        battery = payload.get("battery_kwh")
+        try:
+            return await asyncio.to_thread(
+                compare_layouts,
+                site,
+                layouts,
+                battery_kwh=None if battery in (None, "") else float(battery),
+                data_dir=str(storage.data_dir),
+            )
+        except Exception as exc:  # noqa: BLE001 - reported to the UI
+            LOGGER.exception("Variantenvergleich fehlgeschlagen")
+            raise HTTPException(503, detail=f"Vergleich nicht möglich: {exc}") from exc
 
     @app.post("/api/site/sizing/apply")
     async def sizing_apply(

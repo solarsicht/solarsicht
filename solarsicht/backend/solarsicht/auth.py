@@ -187,7 +187,15 @@ class AuthManager:
         value = self._env.get("SOLARSICHT_PASSWORD")
         return value if value else None
 
+    def desktop_mode(self) -> bool:
+        """Windows-Desktop-Version: Server lauscht nur auf 127.0.0.1."""
+        return str(self._env.get("SOLARSICHT_DESKTOP", "")).strip().lower() in (
+            "1", "true", "yes", "on"
+        )
+
     def auth_disabled(self) -> bool:
+        if self.desktop_mode():
+            return True
         return str(self._env.get("SOLARSICHT_AUTH", "")).strip().lower() in _TRUTHY_OFF
 
     def addon_mode(self, request: Any | None = None) -> bool:
@@ -307,7 +315,7 @@ class AuthManager:
             self.request_authenticated(request) if protected else True
         )
         warning = None
-        if disabled:
+        if disabled and not self.desktop_mode():
             warning = (
                 "Kein Login aktiv – diese Installation ist ohne Passwort "
                 "erreichbar. Aktiviere SOLARSICHT_AUTH nicht dauerhaft in "
@@ -319,6 +327,7 @@ class AuthManager:
             "setup_required": setup_required,
             "addon": addon,
             "auth_disabled": disabled,
+            "desktop": self.desktop_mode(),
             "warning": warning,
         }
 
