@@ -42,6 +42,9 @@ import {
   formatKwh,
   hotWaterDemandKwh,
   hotWaterFuelInfo,
+  estimateInvestment,
+  DIY_COST_FIELDS,
+  diyCostDefaults,
   suggestHeatingSeason,
   heatingSeasonText,
   mobilitySummary,
@@ -477,6 +480,24 @@ const fuelQuantityPlaceholder = computed(() => ({
   gas: 'z. B. 18000',
   district: 'z. B. 15000',
 }[energyDraft.value.hot_water?.source] || 'z. B. 5'))
+// Kosten-Vorschau im Bedarfsschritt
+// Gesamtbetrag nur für eine aktuell berechnete Empfehlung – sonst nur Preise je Einheit.
+const costPreviewSize = computed(() => {
+  const reco = step1Result.value?.recommendation
+  const kwp = Number(reco?.pv_kwp?.base)
+  if (!reco || step1RecoStale.value || !(kwp > 0)) return { kwp: 0, kwh: 0, valid: false }
+  return { kwp, kwh: Number(reco?.battery_kwh?.base) || 0, valid: true }
+})
+const costPreview = computed(() => estimateInvestment(
+  energyDraft.value.costs,
+  energyDraft.value.country,
+  costPreviewSize.value.kwp,
+  costPreviewSize.value.kwh,
+))
+const diyDefaults = computed(() => diyCostDefaults(energyDraft.value.country))
+function resetDiyCosts() {
+  for (const field of DIY_COST_FIELDS) energyDraft.value.costs[field] = null
+}
 const suggestedSeason = computed(() => suggestHeatingSeason(props.site?.latitude, props.site?.elevation))
 const hotWaterFuel = computed(() => hotWaterFuelInfo(energyDraft.value, { suggestedSeason: suggestedSeason.value }))
 const SEASON_MONTHS = ['Jänner', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember']
@@ -1223,7 +1244,15 @@ function surfaceStatus(surfaceId) {
       ? `Mindestens ein String überschreitet die Spannungsgrenze (max. ${info.maxPerString} Module).`
       : assignedError
         ? 'Ein zugeordneter String verletzt die Prüfgrenzen am MPPT.'
-        : hint || 'Die Module passen nicht auf die verfügbaren Anschlüsse.'
+        : unassigned && !hint
+          ? (() => {
+            const planned = resolvedStrings.value.length
+            const slots = availableInputs.value.length
+            return `Es sind ${planned} Strings geplant, der Wechselrichter hat aber nur ${slots} Anschlüsse. `
+              + 'Weniger Strings planen (Auswahl „Strings auf dieser Fläche“) oder einen Wechselrichter mit mehr '
+              + 'Anschlüssen wählen – z. B. gibt es manche Geräte als 3- und als 4-String-Version (Steckerpaare zählen).'
+          })()
+          : hint || 'Die Module passen nicht auf die verfügbaren Anschlüsse.'
     return {
       tone: 'error',
       label: 'rot',
@@ -6950,6 +6979,50 @@ function close() {
                   <template v-else-if="energyDraft.goal.battery_system === 'high_voltage'">Hochvolt-Speicher wachsen in 5-kWh-Modulen: 5, 10, 15 … 25, 30, 35 kWh.</template>
                   <template v-else>Empfohlen werden kaufbare Größen in 5-kWh-Stufen. Niedervolt (15-kWh-Blöcke) oder Hochvolt kannst du festlegen.</template>
                 </span>
+              </div>
+              <div v-if="energyDraft.costs" class="mt-2 rounded-xl border border-line bg-raised/30 px-2.5 py-2">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-[10.5px] font-semibold text-ink">Kosten – wer baut?</span>
+                  <div class="segmented" role="group" aria-label="Wer baut die Anlage">
+                    <button type="button" :aria-pressed="energyDraft.costs.mode !== 'diy'" @click="energyDraft.costs.mode = 'installer'">Installateur komplett</button>
+                    <button type="button" :aria-pressed="energyDraft.costs.mode === 'diy'" @click="energyDraft.costs.mode = 'diy'">Eigenleistung + Elektriker</button>
+                  </div>
+                </div>
+                <div v-if="energyDraft.costs.mode === 'diy'" class="mt-2 grid gap-2 sm:grid-cols-3">
+                  <label class="block"><span class="label mb-0.5 text-[9.5px]">Module (€/kWp)</span><input v-model.number="energyDraft.costs.diy_modules_eur_kwp" type="number" min="0" step="10" class="input input-sm" :placeholder="String(diyDefaults.diy_modules_eur_kwp)" /></label>
+                  <label class="block"><span class="label mb-0.5 text-[9.5px]">Wechselrichter (€/kWp)</span><input v-model.number="energyDraft.costs.diy_inverter_eur_kwp" type="number" min="0" step="10" class="input input-sm" :placeholder="String(diyDefaults.diy_inverter_eur_kwp)" /></label>
+                  <label class="block"><span class="label mb-0.5 text-[9.5px]">Unterkonstruktion (€/kWp)</span><input v-model.number="energyDraft.costs.diy_mounting_eur_kwp" type="number" min="0" step="5" class="input input-sm" :placeholder="String(diyDefaults.diy_mounting_eur_kwp)" /></label>
+                  <label class="block"><span class="label mb-0.5 text-[9.5px]">Speicher (€/kWh)</span><input v-model.number="energyDraft.costs.diy_battery_eur_kwh" type="number" min="0" step="10" class="input input-sm" :placeholder="String(diyDefaults.diy_battery_eur_kwh)" /></label>
+                  <label class="block"><span class="label mb-0.5 text-[9.5px]">Kabel & Kleinteile (€)</span><input v-model.number="energyDraft.costs.diy_cabling_eur" type="number" min="0" step="50" class="input input-sm" :placeholder="String(diyDefaults.diy_cabling_eur)" /></label>
+                  <label class="block"><span class="label mb-0.5 text-[9.5px]">Elektriker, Zählerkasten, Anmeldung (€)</span><input v-model.number="energyDraft.costs.diy_electrician_eur" type="number" min="0" step="100" class="input input-sm" :placeholder="String(diyDefaults.diy_electrician_eur)" /></label>
+                </div>
+                <div v-else class="mt-2 grid gap-2 sm:grid-cols-3">
+                  <label class="block"><span class="label mb-0.5 text-[9.5px]">PV komplett (€/kWp)</span><input v-model.number="energyDraft.costs.installer_pv_eur_kwp" type="number" min="100" step="50" class="input input-sm" placeholder="Standard, sinkt mit Größe" /></label>
+                  <label class="block"><span class="label mb-0.5 text-[9.5px]">Speicher (€/kWh)</span><input v-model.number="energyDraft.costs.installer_battery_eur_kwh" type="number" min="20" step="10" class="input input-sm" placeholder="Standard" /></label>
+                  <label class="block"><span class="label mb-0.5 text-[9.5px]">Fixkosten (€)</span><input v-model.number="energyDraft.costs.installer_fixed_eur" type="number" min="0" step="100" class="input input-sm" placeholder="Standard" /></label>
+                </div>
+                <p class="mt-1.5 text-[10px] leading-relaxed text-muted">
+                  <template v-if="costPreviewSize.valid">
+                    Für die berechnete Empfehlung ({{ nf(costPreviewSize.kwp, 1) }} kWp + {{ nf(costPreviewSize.kwh, 0) }} kWh Speicher):
+                    <b class="text-ink">ca. {{ formatEur(costPreview.total) }}</b>
+                    ({{ nf(costPreview.pvRate, 0) }} €/kWp · {{ nf(costPreview.batteryRate, 0) }} €/kWh · {{ formatEur(costPreview.fixed) }} pauschal).
+                  </template>
+                  <template v-else>
+                    Gerechnet wird mit {{ nf(costPreview.pvRate, 0) }} €/kWp<template v-if="energyDraft.costs.mode !== 'diy'"> (bei 5 kWp; größere Anlagen günstiger)</template>,
+                    {{ nf(costPreview.batteryRate, 0) }} €/kWh Speicher und {{ formatEur(costPreview.fixed) }} pauschal.
+                    Den Gesamtbetrag siehst du nach „Empfehlung berechnen“.
+                  </template>
+                  <template v-if="energyDraft.costs.mode === 'diy'">
+                    Leere Felder = Marktpreise für Eigenbau{{ energyDraft.country === 'DE' ? ' ohne MwSt. (0 % für PV in Deutschland)' : ' inkl. 20 % USt' }}
+                    (Module ca. 100 € je 450-Wp-Modul, Hybrid-WR, Schienen ~5,80 €/m + Haken) – mit deinen Angeboten überschreiben.
+                    <button type="button" class="font-semibold text-accent-700 dark:text-accent-300" @click="resetDiyCosts">Vorgaben wiederherstellen</button>
+                  </template>
+                  <template v-else>Leer = Standardwert; der Preis je kWp sinkt bei größeren Anlagen, außer du trägst einen eigenen ein.</template>
+                </p>
+                <p class="mt-1 text-[10px] font-semibold text-amber-800 dark:text-amber-200">
+                  Förderungen sind nicht berücksichtigt.
+                  <span class="font-normal text-muted">Falls du eine bekommst, verkürzt sie die Amortisation.</span>
+                </p>
               </div>
             </div>
           </div>

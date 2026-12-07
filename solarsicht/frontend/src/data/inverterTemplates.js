@@ -461,7 +461,38 @@ export const INVERTER_TEMPLATES = [
   {
     "id": "deye-sun-20k-sg05lp3-eu-sm2",
     "manufacturer": "Deye",
-    "model": "SUN-20K-SG05LP3-EU-SM2",
+    "model": "SUN-20K-SG05LP3-EU-SM2 (4 Strings: 2+2)",
+    "battery": "hybrid",
+    "battery_voltage": "low",
+    "backup": true,
+    "max_pv_power_kw": 32,
+    "max_dc_voltage_v": 800,
+    "mppt_min_v": 160,
+    "mppt_max_v": 650,
+    "start_voltage_v": 160,
+    "ac_power_kw": 20,
+    "mppts": [
+      {
+        "input_count": 2,
+        "max_input_current_a": 36,
+        "max_short_circuit_current_a": 54
+      },
+      {
+        "input_count": 2,
+        "max_input_current_a": 36,
+        "max_short_circuit_current_a": 54
+      }
+    ],
+    "source_note": "Aktuelle Deye-Produktseite (Abruf 2026-12-07, Screenshot Nutzer): 2 MPPT / 2+2 Strings, Max. Operating PV Input Current 36+36 A, Isc 54+54 A, Max. PV Input Power 32 kW (Max. PV Access Power 40 kW), MPPT 160–650 V, max. 800 V. Ältere Geräte haben nur 3 Strings (2+1, 20 A an MPPT2) – dafür die Vorlage „3 Strings: 2+1“ wählen. Im Zweifel DC-Steckerpaare am Gerät zählen.",
+    "source_url": "https://www.deyeinverter.com/product/three-phase-hybrid-inverter-1/sun14-15-16-18-20ksg05lp3eusm2-1420kw-three-phase-2-mppt-hybrid-inverter-lv-battery-supported.html",
+    "verification": "datasheet",
+    "source_title": "Deye Produktseite SUN-14/15/16/18/20K-SG05LP3-EU-SM2 (aktuell)",
+    "retrieved": "2026-12-07"
+  },
+  {
+    "id": "deye-sun-20k-sg05lp3-eu-sm2-3str",
+    "manufacturer": "Deye",
+    "model": "SUN-20K-SG05LP3-EU-SM2 (ältere 3-String-Version: 2+1)",
     "battery": "hybrid",
     "battery_voltage": "low",
     "backup": true,
@@ -483,7 +514,7 @@ export const INVERTER_TEMPLATES = [
         "max_short_circuit_current_a": 30
       }
     ],
-    "source_note": "Deye Datenblatt SUN-14/15/16/18/20K-SG05LP3-EU-SM2 (3-String-Version), 2024-09-27, Abruf 2026-11-28. Herstellerangaben widersprüchlich: Das neuere Datenblatt (2026-09-11) nennt 2/2+2 Strings, 36+36 A, Isc 54+54 A und 32 kW max. PV-Eingangsleistung; Handbuch/3-String-Version nennen MPPT1 2 Strings (36 A/54 A), MPPT2 1 String (20 A/30 A) und 30 kW. Nach der Regel „bei Widerspruch der ungünstigere Wert“ sind hier 2+1 Strings, 20 A an MPPT2, Isc 30 A an MPPT2 (1,5 × 20 A, Annahme) und 30 kW eingetragen. Nicht verwechseln mit dem String-WR SUN-20K-G05.",
+    "source_note": "Ältere Ausführung mit 3 DC-Eingängen: MPPT1 2 Strings (36 A/54 A), MPPT2 1 String (20 A/30 A, Isc als Annahme 1,5 × 20 A), 30 kW – laut Datenblatt 2024-09-27 und Handbuch. Aktuelle Geräte haben 2+2 (eigene Vorlage).",
     "source_url": "https://www.deyeinverter.com/deyeinverter/2024/09/27/datasheet_sun-14-20k-sg05lp3-eu-sm2_240927_en.pdf",
     "verification": "datasheet",
     "source_title": "Deye Datenblatt SUN-14/15/16/18/20K-SG05LP3-EU-SM2 (3-String-Version), 2024-09-27",

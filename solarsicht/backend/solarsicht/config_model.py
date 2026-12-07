@@ -855,6 +855,29 @@ class Tariff(BaseModel):
     feed_in_allow_negative: bool = False
 
 
+class CostSettings(BaseModel):
+    """Investitionskosten (06.12.26).
+
+    ``installer``: Komplettpreis eines Installateurs (Standardwerte des Landes,
+    Preis je kWp sinkt mit der Anlagengröße).  ``diy``: Eigenleistung – Material
+    selbst gekauft, Elektriker nur für Anschluss, Zählerkasten und Anmeldung.
+    ``None`` = Standardwert des Landes (AT inkl. 20 % USt, DE ohne USt).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["installer", "diy"] = "installer"
+    installer_pv_eur_kwp: float | None = Field(default=None, ge=100, le=5_000)
+    installer_battery_eur_kwh: float | None = Field(default=None, ge=20, le=3_000)
+    installer_fixed_eur: float | None = Field(default=None, ge=0, le=50_000)
+    diy_modules_eur_kwp: float | None = Field(default=None, ge=0, le=3_000)
+    diy_inverter_eur_kwp: float | None = Field(default=None, ge=0, le=3_000)
+    diy_mounting_eur_kwp: float | None = Field(default=None, ge=0, le=2_000)
+    diy_battery_eur_kwh: float | None = Field(default=None, ge=0, le=3_000)
+    diy_cabling_eur: float | None = Field(default=None, ge=0, le=20_000)
+    diy_electrician_eur: float | None = Field(default=None, ge=0, le=50_000)
+
+
 class PlanningGoal(BaseModel):
     """What the user wants to optimise, plus the backup requirement."""
 
@@ -895,6 +918,7 @@ class EnergyDemand(BaseModel):
         ),
     )
     goal: PlanningGoal = Field(default_factory=PlanningGoal)
+    costs: CostSettings = Field(default_factory=CostSettings)
     assumptions: dict[str, float] = Field(default_factory=dict)
 
     @model_validator(mode="before")

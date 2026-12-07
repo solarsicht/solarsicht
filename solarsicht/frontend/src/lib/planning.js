@@ -35,9 +35,12 @@ export const COUNTRY_DEFAULTS = {
     feed_in_type: 'market',
     price_escalation_pct: 2.0,
     feed_in_escalation_pct: 0.0,
-    capex_pv_eur_kwp: 1400,
-    capex_battery_eur_kwh: 500,
-    fixed_cost_eur: 1500,
+    // Fertig installiert inkl. 20 % USt, Bezug 5 kWp (wie Backend)
+    capex_pv_eur_kwp: 1300,
+    capex_pv_size_exponent: 0.3,
+    capex_battery_eur_kwh: 530,
+    fixed_cost_eur: 0,
+    diy_costs: { diy_modules_eur_kwp: 220, diy_inverter_eur_kwp: 150, diy_mounting_eur_kwp: 60, diy_battery_eur_kwh: 200, diy_cabling_eur: 200, diy_electrician_eur: 3000 },
     feed_in_limit_pct: 100,
     fuel_diesel_eur_l: 2.0,
     fuel_petrol_eur_l: 1.85,
@@ -80,8 +83,11 @@ export const COUNTRY_DEFAULTS = {
     price_escalation_pct: 2.0,
     feed_in_escalation_pct: 0.0,
     capex_pv_eur_kwp: 1200,
+    capex_pv_size_exponent: 0.15,
     capex_battery_eur_kwh: 500,
     fixed_cost_eur: 1500,
+    // Eigenleistung ohne USt (0 % für PV inkl. Speicher, § 12 Abs. 3 UStG)
+    diy_costs: { diy_modules_eur_kwp: 185, diy_inverter_eur_kwp: 125, diy_mounting_eur_kwp: 50, diy_battery_eur_kwh: 165, diy_cabling_eur: 170, diy_electrician_eur: 2500 },
     feed_in_limit_pct: 60,
     fuel_diesel_eur_l: 1.95,
     fuel_petrol_eur_l: 1.9,
@@ -482,8 +488,73 @@ export function defaultEnergy(country = 'AT') {
       backup_hours: 12,
       backup_critical_kw: 0.5,
     },
+    costs: defaultCosts(),
     assumptions: {},
   }
+}
+
+// Investitionskosten (06.12.26) – gleiche Logik wie backend apply_cost_settings.
+export const DIY_COST_FIELDS = [
+  'diy_modules_eur_kwp', 'diy_inverter_eur_kwp', 'diy_mounting_eur_kwp',
+  'diy_battery_eur_kwh', 'diy_cabling_eur', 'diy_electrician_eur',
+]
+export function diyCostDefaults(country) {
+  return { ...(countryDefaults(country || 'AT').diy_costs || COUNTRY_DEFAULTS.AT.diy_costs) }
+}
+
+export function defaultCosts() {
+  return {
+    mode: 'installer',
+    installer_pv_eur_kwp: null,
+    installer_battery_eur_kwh: null,
+    installer_fixed_eur: null,
+    ...Object.fromEntries(DIY_COST_FIELDS.map((field) => [field, null])),
+  }
+}
+
+export function normalizeCosts(raw) {
+  const source = pickObject(raw)
+  const clamp = (value, _fallback, max) => {
+    const n = optionalNumber(value)
+    return n === null ? null : Math.max(0, Math.min(max, n))
+  }
+  const base = defaultCosts()
+  return {
+    mode: source.mode === 'diy' ? 'diy' : 'installer',
+    installer_pv_eur_kwp: optionalNumber(source.installer_pv_eur_kwp),
+    installer_battery_eur_kwh: optionalNumber(source.installer_battery_eur_kwh),
+    installer_fixed_eur: optionalNumber(source.installer_fixed_eur),
+    diy_modules_eur_kwp: clamp(source.diy_modules_eur_kwp, base.diy_modules_eur_kwp, 3000),
+    diy_inverter_eur_kwp: clamp(source.diy_inverter_eur_kwp, base.diy_inverter_eur_kwp, 3000),
+    diy_mounting_eur_kwp: clamp(source.diy_mounting_eur_kwp, base.diy_mounting_eur_kwp, 2000),
+    diy_battery_eur_kwh: clamp(source.diy_battery_eur_kwh, base.diy_battery_eur_kwh, 3000),
+    diy_cabling_eur: clamp(source.diy_cabling_eur, base.diy_cabling_eur, 20000),
+    diy_electrician_eur: clamp(source.diy_electrician_eur, base.diy_electrician_eur, 50000),
+  }
+}
+
+/** Investition für kWp/kWh wie im Backend (Installateur: Preis je kWp sinkt mit der Größe). */
+export function estimateInvestment(costs, country, pvKwp, batteryKwh) {
+  const c = normalizeCosts(costs)
+  const d = countryDefaults(country || 'AT')
+  const kwp = Math.max(0, Number(pvKwp) || 0)
+  const kwh = Math.max(0, Number(batteryKwh) || 0)
+  if (c.mode === 'diy') {
+    const dd = diyCostDefaults(country)
+    const v = (field) => (c[field] ?? dd[field])
+    const pvRate = v('diy_modules_eur_kwp') + v('diy_inverter_eur_kwp') + v('diy_mounting_eur_kwp')
+    const fixed = v('diy_cabling_eur') + v('diy_electrician_eur')
+    const batteryRate = v('diy_battery_eur_kwh')
+    return { pvRate, batteryRate, fixed, total: kwp * pvRate + kwh * batteryRate + fixed }
+  }
+  const exponent = Number(d.capex_pv_size_exponent ?? 0.15)
+  const factor = c.installer_pv_eur_kwp === null && kwp > 5
+    ? Math.max(0.6, (kwp / 5) ** -exponent)
+    : 1
+  const pvRate = (c.installer_pv_eur_kwp ?? d.capex_pv_eur_kwp) * factor
+  const batteryRate = c.installer_battery_eur_kwh ?? d.capex_battery_eur_kwh
+  const fixed = c.installer_fixed_eur ?? d.fixed_cost_eur
+  return { pvRate, batteryRate, fixed, total: kwp * pvRate + kwh * batteryRate + fixed }
 }
 
 export function defaultBattery(country = 'AT') {
@@ -862,6 +933,7 @@ export function normalizeEnergy(raw, country = 'AT') {
       backup_whole_home: goal.backup_whole_home !== false,
       backup_hours: [12, 24].includes(Number(goal.backup_hours)) ? Number(goal.backup_hours) : 12,
     },
+    costs: normalizeCosts(source.costs),
     assumptions: pickObject(source.assumptions),
   }
 }
@@ -1202,7 +1274,7 @@ export function mockSizingResult(energy, plannedKwp = 0) {
       import_kwh: summary.total * 0.32, export_kwh: basePv * 900 * 0.45,
       pv_kwh: basePv * 950, load_kwh: summary.total,
       capex_eur: Math.round(basePv * (energy.country === 'DE' ? 1200 : 1400) + baseBat * 500 + 1500),
-      subsidy_eur: energy.country === 'AT' ? Math.round(basePv * 150 + baseBat * 150) : 0,
+      subsidy_eur: 0,
       npv_eur: Math.round(basePv * 800 + baseBat * 200 - 1500),
       payback_years: 11.2, annual_savings_eur: 1800,
       is_recommended: false, warnings: [],
@@ -1220,7 +1292,7 @@ export function mockSizingResult(energy, plannedKwp = 0) {
       import_kwh: summary.total * 0.42, export_kwh: basePv * 900 * 0.25,
       pv_kwh: basePv * 950, load_kwh: summary.total,
       capex_eur: Math.round(basePv * (energy.country === 'DE' ? 1200 : 1400) * 0.8 + baseBat * 500 + 1500),
-      subsidy_eur: energy.country === 'AT' ? Math.round(basePv * 140 + baseBat * 150) : 0,
+      subsidy_eur: 0,
       npv_eur: 6400, payback_years: 12.4, annual_savings_eur: 1600,
       is_recommended: false, warnings: [],
       band: {
@@ -1237,7 +1309,7 @@ export function mockSizingResult(energy, plannedKwp = 0) {
       import_kwh: summary.total * 0.22, export_kwh: maxPv * 900 * 0.4,
       pv_kwh: maxPv * 950, load_kwh: summary.total,
       capex_eur: Math.round(maxPv * (energy.country === 'DE' ? 1200 : 1400) + (baseBat + 2.5) * 500 + 1500),
-      subsidy_eur: energy.country === 'AT' ? Math.round(maxPv * 150 + (baseBat + 2.5) * 150) : 0,
+      subsidy_eur: 0,
       npv_eur: 4200, payback_years: 14.8, annual_savings_eur: 1500,
       is_recommended: false, warnings: [],
       band: {
@@ -1254,7 +1326,7 @@ export function mockSizingResult(energy, plannedKwp = 0) {
       import_kwh: summary.total * 0.28, export_kwh: maxPv * 900 * 0.35,
       pv_kwh: maxPv * 950, load_kwh: summary.total,
       capex_eur: Math.round(maxPv * (energy.country === 'DE' ? 1200 : 1400) + 12.5 * 500 + 1500),
-      subsidy_eur: energy.country === 'AT' ? Math.round(maxPv * 150 + 12.5 * 150) : 0,
+      subsidy_eur: 0,
       npv_eur: 2800, payback_years: 16.1, annual_savings_eur: 1400,
       is_recommended: false, warnings: ['Demo: Netztrennung und Umschalteinrichtung durch Elektrofachkraft prüfen.'],
       band: {

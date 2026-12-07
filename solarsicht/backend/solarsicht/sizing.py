@@ -99,6 +99,71 @@ BATTERY_SIZES = {
 }
 
 
+# Installateur-Preis je kWp sinkt mit der Größe (Fixanteile für Gerüst,
+# Anfahrt, Planung verteilen sich).  Bezug 5 kWp, Exponent 0,15, max. −30 %.
+INSTALLER_SIZE_REFERENCE_KWP = 5.0
+INSTALLER_SIZE_EXPONENT = 0.15
+INSTALLER_SIZE_MIN_FACTOR = 0.60
+
+
+def installer_size_factor(pv_kwp: float, exponent: float = INSTALLER_SIZE_EXPONENT) -> float:
+    kwp = max(0.5, float(pv_kwp or 0.0))
+    if exponent <= 0 or kwp <= INSTALLER_SIZE_REFERENCE_KWP:
+        return 1.0
+    return max(INSTALLER_SIZE_MIN_FACTOR, (kwp / INSTALLER_SIZE_REFERENCE_KWP) ** -exponent)
+
+
+def apply_cost_settings(defaults: dict[str, Any], costs: Any) -> dict[str, Any]:
+    """Länder-Standardwerte mit den Kosten-Angaben des Nutzers überschreiben."""
+
+    result = dict(defaults)
+    mode = str(getattr(costs, "mode", "installer") or "installer")
+    if mode == "diy":
+        diy_defaults = dict(defaults.get("diy_costs") or {})
+
+        def _diy(field: str, fallback: float) -> float:
+            value = getattr(costs, field, None)
+            if value is None:
+                value = diy_defaults.get(field, fallback)
+            return float(value)
+
+        pv_rate = (
+            _diy("diy_modules_eur_kwp", 220.0)
+            + _diy("diy_inverter_eur_kwp", 150.0)
+            + _diy("diy_mounting_eur_kwp", 60.0)
+        )
+        battery_rate = _diy("diy_battery_eur_kwh", 200.0)
+        fixed = _diy("diy_cabling_eur", 200.0) + _diy("diy_electrician_eur", 3000.0)
+        result["capex_pv_eur_kwp"] = pv_rate
+        result["capex_pv_range_eur_kwp"] = [round(pv_rate * 0.85, 1), round(pv_rate * 1.2, 1)]
+        result["capex_battery_eur_kwh"] = battery_rate
+        result["capex_battery_range_eur_kwh"] = [round(battery_rate * 0.8, 1), round(battery_rate * 1.3, 1)]
+        result["fixed_cost_eur"] = fixed
+        result["capex_pv_size_exponent"] = 0.0
+        result["cost_mode"] = "diy"
+        return result
+    pv_user = getattr(costs, "installer_pv_eur_kwp", None)
+    battery_user = getattr(costs, "installer_battery_eur_kwh", None)
+    fixed_user = getattr(costs, "installer_fixed_eur", None)
+    if pv_user is not None:
+        rate = float(pv_user)
+        result["capex_pv_eur_kwp"] = rate
+        result["capex_pv_range_eur_kwp"] = [round(rate * 0.85, 1), round(rate * 1.15, 1)]
+        result["capex_pv_size_exponent"] = 0.0  # eigener Preis gilt wie angegeben
+    else:
+        result["capex_pv_size_exponent"] = float(
+            defaults.get("capex_pv_size_exponent", INSTALLER_SIZE_EXPONENT)
+        )
+    if battery_user is not None:
+        rate = float(battery_user)
+        result["capex_battery_eur_kwh"] = rate
+        result["capex_battery_range_eur_kwh"] = [round(rate * 0.8, 1), round(rate * 1.2, 1)]
+    if fixed_user is not None:
+        result["fixed_cost_eur"] = float(fixed_user)
+    result["cost_mode"] = "installer"
+    return result
+
+
 def round_up_market_battery(kwh: float, system: str = "auto") -> float:
     """Kleinste übliche Akkugröße, die ``kwh`` abdeckt (sonst auf 5 kWh)."""
 
@@ -1815,6 +1880,9 @@ def _economics(
     """
 
     capex_pv_rate = float(capex_pv_override if capex_pv_override is not None else defaults["capex_pv_eur_kwp"])
+    capex_pv_rate *= installer_size_factor(
+        pv_kwp, float(defaults.get("capex_pv_size_exponent", 0.0) or 0.0)
+    )
     capex_battery_rate = float(
         capex_battery_override if capex_battery_override is not None else defaults["capex_battery_eur_kwh"]
     )
@@ -2380,7 +2448,17 @@ def _subsidy(
     capex_battery: float,
     defaults: dict[str, Any],
 ) -> dict[str, Any]:
-    rules = defaults.get("subsidy") or {}
+    # Förderungen werden nicht mehr berücksichtigt (Nutzerentscheid 07.12.26):
+    # AT ab 2027 voraussichtlich nur noch Speicherförderung, DE eigene Programme.
+    return {
+        "amount_eur": 0.0,
+        "raw_eur": 0.0,
+        "cap_eur": 0.0,
+        "pv_eur": 0.0,
+        "battery_eur": 0.0,
+        "note": "Förderungen sind nicht berücksichtigt.",
+    }
+    rules = defaults.get("subsidy") or {}  # noqa: F841 - alte Logik bleibt zum Nachlesen
     pv_raw = 0.0
     remaining = max(0.0, pv_kwp)
     steps = rules.get("pv_steps_eur_kwp") or []
@@ -3507,7 +3585,7 @@ def simulate_sizing(
         country = "AT"
     energy = site.energy or EnergyDemand.model_validate(energy_defaults(country))
     country = energy.country
-    defaults = country_defaults(country)
+    defaults = apply_cost_settings(country_defaults(country), getattr(energy, "costs", None))
     battery_config = site.battery
     params = BatteryParameters.from_config(battery_config)
     assumptions = {**DEFAULT_ASSUMPTIONS, **defaults, **dict(energy.assumptions or {})}

@@ -104,11 +104,24 @@ COUNTRY_DEFAULTS: dict[str, dict[str, Any]] = {
         "dynamic_roundtrip_efficiency": 0.90,
         "dynamic_horizon_hours": 36,
         "feed_in_limit_pct": 100.0,
-        "capex_pv_eur_kwp": 1400.0,
-        "capex_pv_range_eur_kwp": [1100.0, 1700.0],
-        "capex_battery_eur_kwh": 500.0,
-        "capex_battery_range_eur_kwh": [300.0, 700.0],
-        "fixed_cost_eur": 1500.0,
+        # Fertig installiert inkl. 20 % USt, Bezug 5 kWp; sinkt mit der Größe
+        # (Exponent 0,3: 10 kWp ≈ 1.050 €/kWp, 20 kWp ≈ 860 €/kWp).  Abgleich
+        # mit Beispielrechnungen 12/2026 (5 kWp 6.500 €, 10 kWp 10.500 €).
+        "capex_pv_eur_kwp": 1300.0,
+        "capex_pv_range_eur_kwp": [1050.0, 1550.0],
+        "capex_pv_size_exponent": 0.30,
+        "capex_battery_eur_kwh": 530.0,
+        "capex_battery_range_eur_kwh": [400.0, 700.0],
+        "fixed_cost_eur": 0.0,
+        # Eigenleistung inkl. 20 % USt (Material + Elektriker für Anschluss/Anmeldung)
+        "diy_costs": {
+            "diy_modules_eur_kwp": 220.0,
+            "diy_inverter_eur_kwp": 150.0,
+            "diy_mounting_eur_kwp": 60.0,
+            "diy_battery_eur_kwh": 200.0,
+            "diy_cabling_eur": 200.0,
+            "diy_electrician_eur": 3000.0,
+        },
         "subsidy": {
             "pv_eur_kwp": 150.0,
             "pv_steps_eur_kwp": [[10.0, 150.0], [20.0, 140.0], [100.0, 130.0], [1000.0, 120.0]],
@@ -182,9 +195,19 @@ COUNTRY_DEFAULTS: dict[str, dict[str, Any]] = {
         "feed_in_limit_pct": 60.0,
         "capex_pv_eur_kwp": 1200.0,
         "capex_pv_range_eur_kwp": [900.0, 1500.0],
+        "capex_pv_size_exponent": 0.15,
         "capex_battery_eur_kwh": 500.0,
         "capex_battery_range_eur_kwh": [300.0, 700.0],
         "fixed_cost_eur": 1500.0,
+        # Eigenleistung ohne USt (0 % für PV inkl. Speicher und Montage, § 12 Abs. 3 UStG)
+        "diy_costs": {
+            "diy_modules_eur_kwp": 185.0,
+            "diy_inverter_eur_kwp": 125.0,
+            "diy_mounting_eur_kwp": 50.0,
+            "diy_battery_eur_kwh": 165.0,
+            "diy_cabling_eur": 170.0,
+            "diy_electrician_eur": 2500.0,
+        },
         "subsidy": {
             "pv_eur_kwp": 0.0,
             "pv_steps_eur_kwp": [],
@@ -473,7 +496,8 @@ SOURCES: list[dict[str, Any]] = [
     {
         "key": "subsidy",
         "label": "Förderung",
-        "value": "AT EAG 2026, DE 0 % MwSt.",
+        "value": "Förderungen sind NICHT berücksichtigt (AT ab 2027 nur noch Speicherförderung geplant, DE eigene Programme). "
+                 "Preise DE ohne MwSt. (0 % für PV), AT inkl. 20 % USt.",
         "source": "RIS EAG-Investitionszuschüsseverordnung 2026, WKO 2026, § 12 Abs. 3 UStG",
         "year": 2026,
         "license": "Quellenangabe; keine Förderzusage",

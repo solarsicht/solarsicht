@@ -329,7 +329,7 @@ function applyVariant(item) {
         <span>Schätzung, ohne Gewähr.</span>
       </p>
       <p class="mt-1">
-        Ertrag, Autarkie, Amortisation und Notstrom sind unverbindliche Schätzungen. Sie ersetzen
+        Förderungen sind nicht berücksichtigt. Ertrag, Autarkie, Amortisation und Notstrom sind unverbindliche Schätzungen. Sie ersetzen
         keine Statik, keine Elektroplanung, keine Netzanschluss- oder Förderzusage und keine
         Rechts-, Steuer- oder Finanzberatung. Vor der Montage mit Datenblatt und Elektrofachkraft prüfen.
       </p>
