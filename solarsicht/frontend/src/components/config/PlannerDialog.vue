@@ -3868,7 +3868,10 @@ function endSurfacePointer() {
       suppressCellClick = true
       setTimeout(() => { suppressCellClick = false }, 0)
     }
-    if (drag.active && surface && preview?.candidate) {
+    if (drag.active && surface && preview?.candidate && !preview.valid) {
+      toast.info(`Dort passt das Modul nicht: ${freeReasonText(preview.reasons)}. Es bleibt an seinem Platz.`)
+    }
+    if (drag.active && surface && preview?.candidate && preview.valid) {
       const result = cellToFreeModule(surface, drag.cell, {
         id: uid('free'),
         x_m: preview.candidate.x_m,
@@ -3889,7 +3892,10 @@ function endSurfacePointer() {
   }
   if (dragFree.value) {
     const drag = dragFree.value
-    if (drag.active && surface && preview?.candidate) {
+    if (drag.active && surface && preview?.candidate && !preview.valid) {
+      toast.info(`Dort passt das Modul nicht: ${freeReasonText(preview.reasons)}. Es bleibt an seinem Platz.`)
+    }
+    if (drag.active && surface && preview?.candidate && preview.valid) {
       const module = (surface.free_modules || []).find((item) => item.id === drag.id)
       if (module) {
         module.x_m = roundTo(preview.candidate.x_m, 2)
@@ -3901,6 +3907,19 @@ function endSurfacePointer() {
     dragFree.value = null
     dragPreview.value = null
   }
+}
+
+const FREE_REASON_TEXT = {
+  outside: 'es ragt über den Randabstand der Dachfläche',
+  raster: 'es überlappt ein anderes Modul',
+  obstacle: 'es überlappt ein Hindernis samt Sicherheitsabstand',
+  free_module: 'es überlappt ein frei gesetztes Modul',
+  other_part: 'es liegt auf einem anderen Dachteil',
+  no_module: 'kein Modultyp gewählt',
+}
+function freeReasonText(reasons) {
+  const list = (reasons || []).map((key) => FREE_REASON_TEXT[key] || key)
+  return list.length ? list.join(', ') : 'ungültige Lage'
 }
 
 function cancelSurfacePointer() {
@@ -8055,16 +8074,28 @@ function close() {
           <p class="mt-1 text-[9.5px] leading-snug text-faint">
             <template v-if="aerialActive">{{ aerialTiles.attribution }} · </template>
             Das Luftbild ist fast senkrecht von oben aufgenommen; bei steilen Dächern weicht es um einige Dezimeter ab.
-            Position, Größe und Höhe (für den Schatten) feinjustierst du in Schritt 5.
+            Höhe und Größe stellst du direkt unten in der Liste ein; die Position kannst du in Schritt 5 feinjustieren.
           </p>
-          <ul v-if="allRoofObstacles.length" class="mt-2 flex flex-wrap gap-1.5">
+          <ul v-if="allRoofObstacles.length" class="mt-2 space-y-1.5">
             <li
               v-for="item in allRoofObstacles"
               :key="`ol-${item.obstacle.id}`"
-              class="inline-flex items-center gap-1.5 rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[10px] text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200"
+              class="flex flex-wrap items-end gap-2 rounded-lg border border-red-200 bg-red-50 px-2 py-1.5 text-[10px] text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200"
             >
-              {{ item.obstacle.label || 'Hindernis' }} · {{ item.surface.name }}
-              <button type="button" class="font-bold" :title="'Entfernen'" @click="removeObstacleById(item.surface.id, item.obstacle.id)">×</button>
+              <span class="min-w-[9rem] self-center font-semibold">{{ item.obstacle.label || 'Hindernis' }} · {{ item.surface.name }}</span>
+              <label class="flex flex-col gap-0.5">
+                <span>Höhe über Dach (m)</span>
+                <input v-model.number="item.obstacle.height_above_roof_m" type="number" min="0" max="10" step="0.1" class="input input-sm w-20" />
+              </label>
+              <label class="flex flex-col gap-0.5">
+                <span>Breite (m)</span>
+                <input v-model.number="item.obstacle.width_m" type="number" min="0.05" max="20" step="0.05" class="input input-sm w-20" />
+              </label>
+              <label class="flex flex-col gap-0.5">
+                <span>Tiefe (m)</span>
+                <input v-model.number="item.obstacle.height_m" type="number" min="0.05" max="20" step="0.05" class="input input-sm w-20" />
+              </label>
+              <button type="button" class="btn-ghost btn-sm ml-auto self-center font-bold" title="Entfernen" @click="removeObstacleById(item.surface.id, item.obstacle.id)">× Entfernen</button>
             </li>
           </ul>
         </div>
@@ -9285,7 +9316,8 @@ function close() {
                   class="cursor-move"
                   @pointerdown.stop="startFreeDrag(item.module, $event)"
                 >
-                  <title v-if="item.shadow && item.shadow.level !== 'none'">{{ shadowTooltipFor(item.shadow) }}</title>
+                  <title v-if="!item.valid">Wird nicht gezählt: {{ freeReasonText(item.reasons) }}. Verschieben oder mit Entf löschen.</title>
+                  <title v-else-if="item.shadow && item.shadow.level !== 'none'">{{ shadowTooltipFor(item.shadow) }}</title>
                   <polygon
                     :points="item.points"
                     :fill="item.valid ? '#1d4ed8' : '#ef4444'"
@@ -9388,7 +9420,7 @@ function close() {
                 Alt beim Ziehen = ohne Einrasten · Pfeiltasten = 1 cm (Umschalt = 10 cm) · Esc = Auswahl aufheben
               </p>
               <p v-if="selectedGrid.invalidFreeCount" class="mt-1 px-1 text-[10.5px] font-semibold text-red-600 dark:text-red-400">
-                {{ selectedGrid.invalidFreeCount }} Modul{{ selectedGrid.invalidFreeCount === 1 ? '' : 'e' }}: Modul liegt außerhalb oder überlappt.
+                {{ selectedGrid.invalidFreeCount }} frei gesetzte{{ selectedGrid.invalidFreeCount === 1 ? 's Modul wird' : ' Module werden' }} nicht gezählt (rot/hellrosa): {{ freeReasonText([...new Set(selectedGrid.freeModules.filter((m) => !m.valid).flatMap((m) => m.reasons))]) }}. Verschieben, löschen oder die Zelle per Klick wieder einsetzen.
               </p>
 
               <div class="mt-2 rounded-lg border border-line bg-card p-2.5">
