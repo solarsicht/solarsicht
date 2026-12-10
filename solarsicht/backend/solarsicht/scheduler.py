@@ -18,7 +18,7 @@ from typing import Any, Callable
 
 import pandas as pd
 
-from . import charge_plan, ha_client, mqtt_publisher, shortterm, victron
+from . import charge_plan, ha_client, local_sources, mqtt_publisher, shortterm, victron
 from .config_model import Site
 from .engine import compute_forecast
 from .prices import PriceSeries, load_price_series
@@ -114,6 +114,7 @@ class ForecastService:
             on_snow_change=self._handle_mqtt_snow_change,
         )
         self.victron = victron.VictronReader()
+        self.local = local_sources.LocalSourcePoller()
         self.last_shortterm: dict[str, Any] | None = None
 
     # ------------------------------------------------------------------
@@ -130,6 +131,11 @@ class ForecastService:
             self.update_victron(self.storage.get_site())
         except Exception as exc:  # noqa: BLE001 - Victron must never stop the app
             LOGGER.warning("Victron konnte nicht gestartet werden: %s", exc)
+        try:
+            # Läuft immer; fragt nur Wechselrichter mit ``local_source`` ab.
+            self.local.start(self.storage.get_site, self.storage)
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.warning("Direktes Auslesen konnte nicht gestartet werden: %s", exc)
 
     def update_victron(self, site: Site) -> None:
         """Apply a changed Victron configuration (start/stop/reconnect)."""
@@ -148,6 +154,7 @@ class ForecastService:
             self.victron.stop()
         except Exception as exc:  # noqa: BLE001
             LOGGER.warning("Victron konnte nicht sauber beendet werden: %s", exc)
+        self.local.stop()
 
     def _handle_mqtt_snow_change(self, site: Site, mppt: Any) -> None:
         """Recompute and publish after a snow switch command (paho thread)."""
@@ -170,6 +177,14 @@ class ForecastService:
         if actual_power is None:
             actual_power = self._actual_mppt_power(effective)
         actual_inverter_power = self._actual_inverter_power(effective)
+        if self.local.configured(effective):
+            # Direkt gelesene Wechselrichter haben Vorrang vor HA-Sensoren.
+            local_mppt = self.local.actual_mppt_power(effective)
+            if local_mppt:
+                actual_power = {**(actual_power or {}), **local_mppt}
+            local_inv = self.local.actual_inverter_power(effective)
+            if local_inv:
+                actual_inverter_power = {**(actual_inverter_power or {}), **local_inv}
         actual_ghi, actual_temperature = self._actual_station_values(effective, now)
         # Hat die Kurzfrist-Prognose die Station zuletzt als unplausibel erkannt
         # (Anlage liefert deutlich mehr als das gemessene Licht – Sensor
@@ -584,6 +599,8 @@ class ForecastService:
             for inverter in site.inverters:
                 if inverter.victron_ref is not None and self.victron.configured():
                     continue
+                if inverter.local_source is not None:
+                    continue  # Tagesertrag schreibt der LocalSourcePoller
                 entity = inverter.ha_energy_today_entity
                 if not entity:
                     continue

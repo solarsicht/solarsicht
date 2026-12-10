@@ -7,6 +7,15 @@
     <meta name="theme-color" content="#16a34a" />
     <meta name="description" content="SolarSicht – klare PV-Ertragsprognose für dein Zuhause." />
     <title>SolarSicht · PV-Ertragsprognose</title>
+    <script>
+      // Farbschema vor dem ersten Zeichnen setzen (siehe useDarkMode.js).
+      try {
+        var t = localStorage.getItem('solarsicht-theme')
+        if (t === 'dark' || (t !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+          document.documentElement.classList.add('dark')
+        }
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="app"></div>

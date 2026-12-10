@@ -76,6 +76,7 @@ export function defaultMppt(site, index = 1, overrides = {}) {
     snow: defaultSnow(),
     ha_power_entity: null,
     victron_ref: null,
+    local_pv_inputs: [],
     inputs: [],
     input_count: null,
     max_input_current_a: null,
@@ -104,6 +105,7 @@ export function defaultInverter(index = 1, overrides = {}) {
     ha_energy_today_entity: null,
     ha_power_entity: null,
     victron_ref: null,
+    local_source: null,
     mppts: [],
     ...overrides,
   }
@@ -241,6 +243,7 @@ export function normalizeMppt(raw, fallbackSite) {
     snow: normalizeSnow(source.snow),
     ha_power_entity: source.ha_power_entity || null,
     victron_ref: normalizeVictronRef(source.victron_ref),
+    local_pv_inputs: normalizeLocalPvInputs(source.local_pv_inputs),
     // Alte Configs mit ``strings`` werden hier zu Anschlüssen migriert.
     inputs: normalizeStringInputs(source),
     input_count: source.input_count === null || source.input_count === undefined || source.input_count === ''
@@ -249,6 +252,40 @@ export function normalizeMppt(raw, fallbackSite) {
     max_input_current_a: optionalNumber(source.max_input_current_a),
     max_short_circuit_current_a: optionalNumber(source.max_short_circuit_current_a),
   }
+}
+
+export const LOCAL_SOURCE_KINDS = [
+  { value: 'fronius', label: 'Fronius (Solar API, nur IP)' },
+  { value: 'deye_solarman', label: 'Deye 3-phasig (Solarman-Stick)' },
+  { value: 'sma_modbus', label: 'SMA (Modbus TCP)' },
+  { value: 'huawei_modbus', label: 'Huawei SUN2000 (Modbus TCP)' },
+]
+
+/** PV-Eingänge, die eine Quelle einzeln liefert (für die Zuordnung je MPPT). */
+export const LOCAL_SOURCE_PV_INPUTS = { deye_solarman: 4, sma_modbus: 2, huawei_modbus: 4 }
+/** Standard-Unit-ID (Modbus-Slave) je Quelle. */
+export const LOCAL_SOURCE_DEFAULT_UNIT = { deye_solarman: 1, sma_modbus: 3, huawei_modbus: 1 }
+
+/** Direkt gelesener Wechselrichter (ohne Home Assistant) oder null. */
+export function normalizeLocalSource(raw) {
+  if (!raw || !LOCAL_SOURCE_KINDS.some((k) => k.value === raw.kind)) return null
+  const host = String(raw.host || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '')
+  const num = (v, lo, hi) => {
+    const n = Number(v)
+    return v === null || v === undefined || v === '' || !Number.isFinite(n) ? null : Math.round(Math.max(lo, Math.min(hi, n)))
+  }
+  return {
+    kind: raw.kind,
+    host,
+    port: num(raw.port, 1, 65535),
+    logger_serial: num(raw.logger_serial, 1, 4294967295),
+    modbus_slave: num(raw.modbus_slave, 0, 247) ?? 1,
+  }
+}
+
+export function normalizeLocalPvInputs(raw) {
+  if (!Array.isArray(raw)) return []
+  return [...new Set(raw.map((v) => Math.round(Number(v))).filter((v) => v >= 1 && v <= 4))].sort()
 }
 
 export function normalizeInverter(raw, fallbackSite, index = 1) {
@@ -272,6 +309,7 @@ export function normalizeInverter(raw, fallbackSite, index = 1) {
     ha_energy_today_entity: source.ha_energy_today_entity || null,
     ha_power_entity: source.ha_power_entity || null,
     victron_ref: normalizeVictronRef(source.victron_ref),
+    local_source: normalizeLocalSource(source.local_source),
     mppts: [],
   }
   // An explicitly empty list is a valid planning state (placeholder inverter

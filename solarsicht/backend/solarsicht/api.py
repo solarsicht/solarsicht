@@ -28,7 +28,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from . import __version__, ha_client, shortterm, victron
+from . import __version__, ha_client, local_sources, shortterm, victron
 from .auth import (
     COOKIE_NAME,
     SESSION_DAYS,
@@ -40,6 +40,7 @@ from .config_model import (
     BatteryConfig,
     EnergyDemand,
     Inverter,
+    LocalInverterSource,
     Mppt,
     PlannerConfig,
     PlannerModuleType,
@@ -63,6 +64,7 @@ from .planning_defaults import (
 )
 from .scheduler import ForecastService, Scheduler
 from .sizing import apply_sizing_result, compare_layouts, simulate_sizing
+from .quickcheck import QuickCheckRequest, run_quick_check
 from .snow import UnknownMpptError, apply_manual_snow
 from .storage import Storage, default_data_dir
 from .string_check import check_site_strings
@@ -2125,6 +2127,28 @@ def create_app(
             "stored": True,
         }
 
+    @app.post("/api/quickcheck")
+    async def quick_check(
+        request: Request,
+        payload: QuickCheckRequest | None = Body(default=None),
+    ) -> dict[str, Any]:
+        """Schnellcheck: grobe PV-Abschätzung am Standort der Anlage (speichert nichts)."""
+
+        storage = request.app.state.storage
+        site = storage.get_site()
+        try:
+            return await asyncio.to_thread(
+                run_quick_check,
+                site,
+                payload or QuickCheckRequest(),
+                data_dir=str(storage.data_dir),
+            )
+        except Exception as exc:  # noqa: BLE001 - reported to the UI
+            LOGGER.exception("Schnellcheck fehlgeschlagen")
+            raise HTTPException(
+                503, detail=f"Schnellcheck konnte nicht berechnet werden: {exc}"
+            ) from exc
+
     @app.post("/api/site/sizing/simulate")
     async def sizing_simulate(
         request: Request,
@@ -2305,6 +2329,39 @@ def create_app(
         if result.get("ok"):
             victron.remember_devices(source, result)
         return result
+
+    @app.post("/api/sources/local/test")
+    async def local_source_test(payload: LocalInverterSource) -> dict[str, Any]:
+        """Wechselrichter direkt im Heimnetz einmal lesen (nur lesend)."""
+
+        try:
+            return await asyncio.to_thread(local_sources.test_source, payload)
+        except local_sources.LocalSourceError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    @app.get("/api/sources/local/discover")
+    async def local_source_discover(hint: str | None = None) -> dict[str, Any]:
+        """Solarman-Sticks im Heimnetz suchen (nur Abfrage, ca. 3 s)."""
+
+        hints = [hint] if hint else []
+        sticks = await asyncio.to_thread(local_sources.discover_solarman, hints)
+        return {"sticks": sticks}
+
+    @app.get("/api/sources/local/status")
+    async def local_source_status(request: Request) -> dict[str, Any]:
+        site = request.app.state.storage.get_site()
+        poller = request.app.state.forecast_service.local
+        result: dict[str, Any] = {}
+        for inverter in site.inverters:
+            if inverter.local_source is None:
+                continue
+            latest = poller.latest(inverter.id)
+            result[inverter.id] = {
+                "time": latest[0].isoformat() if latest else None,
+                "values": latest[1] if latest else None,
+                "error": poller.last_error(inverter.id),
+            }
+        return {"inverters": result}
 
     @app.get("/api/sources/victron/devices")
     async def victron_devices(request: Request) -> dict[str, Any]:

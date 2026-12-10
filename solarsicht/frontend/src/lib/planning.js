@@ -439,7 +439,10 @@ export function defaultEnergy(country = 'AT') {
     },
     existing_pv: {
       present: false,
+      kind: 'roof',
       kwp: 0,
+      battery_kwh: 0,
+      ac_limit_kw: null,
       install_year: null,
       azimuth: 180,
       tilt: 30,
@@ -479,6 +482,7 @@ export function defaultEnergy(country = 'AT') {
       charge_power_kw: null,
     },
     feed_in_limit_kw: null,
+    grid_connection: 'grid',
     goal: {
       primary: 'economics',
       budget_eur: null,
@@ -674,7 +678,13 @@ export function normalizeEnergy(raw, country = 'AT') {
     ...base.existing_pv,
     ...rawExisting,
     present: presentExisting,
+    kind: rawExisting.kind === 'balcony' ? 'balcony' : 'roof',
     kwp: Math.max(0, Math.min(100, number(rawExisting.kwp, 0))),
+    battery_kwh: Math.max(0, Math.min(30, number(rawExisting.battery_kwh, 0))),
+    ac_limit_kw: (() => {
+      const value = optionalNumber(rawExisting.ac_limit_kw)
+      return value === null ? null : Math.max(0, Math.min(10, value))
+    })(),
     install_year: installYear,
     azimuth: Math.max(0, Math.min(360, number(rawExisting.azimuth, 180))),
     tilt: Math.max(0, Math.min(90, number(rawExisting.tilt, 30))),
@@ -875,6 +885,7 @@ export function normalizeEnergy(raw, country = 'AT') {
     },
     existing_pv: existingPv,
     other_loads: otherLoads,
+    grid_connection: source.grid_connection === 'off_grid' ? 'off_grid' : 'grid',
     feed_in_limit_kw: (() => {
       const value = optionalNumber(source.feed_in_limit_kw)
       return value === null ? null : Math.max(0, Math.min(100, value))
@@ -882,7 +893,8 @@ export function normalizeEnergy(raw, country = 'AT') {
     tariff: {
       ...tariff,
       type: ['fixed', 'dynamic'].includes(tariff.type) ? tariff.type : 'fixed',
-      retail_ct_kwh: Math.max(5, Math.min(80, number(tariff.retail_ct_kwh, defaults.retail_ct_kwh))),
+      // Inselanlage: Preis des Ersatzstroms (Generator), 0 ist erlaubt.
+      retail_ct_kwh: Math.max(source.grid_connection === 'off_grid' ? 0 : 5, Math.min(80, number(tariff.retail_ct_kwh, defaults.retail_ct_kwh))),
       feed_in_ct_kwh: Math.max(0, Math.min(40, number(tariff.feed_in_ct_kwh, defaults.feed_in_ct_kwh))),
       feed_in_type: ['fixed', 'market', 'eeg', 'none'].includes(tariff.feed_in_type)
         ? tariff.feed_in_type : defaults.feed_in_type,
@@ -1241,7 +1253,7 @@ export function validateEnergy(energy) {
     }
   }
   const existing = energy.existing_pv
-  if (existing?.present) {
+  if (existing?.present && existing.kind !== 'balcony') {
     if (!(Number(existing.kwp) > 0)) {
       errors.push('Bitte trage die Leistung der bestehenden PV-Anlage in kWp ein.')
     }
@@ -1496,7 +1508,7 @@ export function mockSizingResult(energy, plannedKwp = 0) {
   // Bestandsanlage im Demo-Modus: gleiche Struktur wie das Backend, damit die
   // Ergebniskarte und die UI-Smoke-Tests auch ohne API funktionieren.
   const existingCfg = energy.existing_pv || {}
-  const existingPresent = Boolean(existingCfg.present && Number(existingCfg.kwp) > 0)
+  const existingPresent = Boolean(existingCfg.present && existingCfg.kind !== 'balcony' && Number(existingCfg.kwp) > 0)
   let existingPvResult = { present: false, pathways: [] }
   if (existingPresent) {
     const existingKwp = Math.max(0, Number(existingCfg.kwp) || 0)

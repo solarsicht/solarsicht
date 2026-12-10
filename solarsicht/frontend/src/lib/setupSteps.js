@@ -7,6 +7,7 @@
  */
 export const SETUP_CARD_ORDER = [
   'location',
+  'quickcheck',
   'planner',
   'system',
   'sources',

@@ -73,6 +73,7 @@ HotWaterPriority = Literal["battery_first", "hot_water_first"]
 HotWaterStorageKind = Literal["boiler", "buffer", "combi"]
 ExistingPvOperation = Literal["full_feed", "surplus"]
 ExistingPvRevenueUnit = Literal["ct_kwh", "eur_year"]
+ExistingPvKind = Literal["roof", "balcony"]
 OtherLoadKind = Literal[
     "ac",
     "pool",
@@ -236,6 +237,38 @@ class VictronRef(BaseModel):
         le=32,
         description="0-based PV tracker index; only for solarcharger",
     )
+
+
+LocalSourceKind = Literal["fronius", "deye_solarman", "sma_modbus", "huawei_modbus"]
+
+
+class LocalInverterSource(BaseModel):
+    """Direktes Auslesen eines Wechselrichters im Heimnetz (nur lesend).
+
+    Für Nutzer ohne Home Assistant: Fronius über die offene „Solar API“
+    (HTTP), Deye über den Solarman-WLAN-Stick (Port 8899, Protokoll V5).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: LocalSourceKind
+    host: str = Field(..., min_length=1, max_length=253)
+    port: int | None = Field(default=None, ge=1, le=65535)
+    logger_serial: int | None = Field(
+        default=None, ge=1, le=4_294_967_295, description="Seriennummer des Solarman-Sticks (Deye)"
+    )
+    modbus_slave: int = Field(default=1, ge=0, le=247)
+
+    @field_validator("host", mode="before")
+    @classmethod
+    def _strip_host(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            value = value.strip()
+            for prefix in ("http://", "https://"):
+                if value.lower().startswith(prefix):
+                    value = value[len(prefix):]
+            value = value.rstrip("/")
+        return value
 
 
 class VictronSource(BaseModel):
@@ -682,7 +715,19 @@ class ExistingPv(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     present: bool = False
+    # roof = Dachanlage (Weiterbetreiben/Erweitern/Erneuern), balcony =
+    # Balkonkraftwerk: läuft einfach weiter und senkt den Strombezug (07.12.26).
+    kind: ExistingPvKind = "roof"
     kwp: float = Field(0.0, ge=0.0, le=100.0)
+    battery_kwh: float = Field(
+        0.0, ge=0.0, le=30.0, description="Speicher des Balkonkraftwerks (kWh)"
+    )
+    ac_limit_kw: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=10.0,
+        description="Ausgangsleistung des Balkonkraftwerks; leer = 0,8 kW",
+    )
     install_year: int | None = Field(default=None, ge=1980, le=2100)
     azimuth: float = Field(180.0, ge=0.0, le=360.0)
     tilt: float = Field(30.0, ge=0.0, le=90.0)
@@ -752,13 +797,20 @@ class ExistingPv(BaseModel):
 
     @property
     def active(self) -> bool:
-        """True when a usable existing plant was entered."""
+        """True when a usable existing roof plant was entered."""
 
         return bool(
             self.present
+            and self.kind == "roof"
             and self.kwp > 0
             and self.install_year is not None
         )
+
+    @property
+    def balcony_active(self) -> bool:
+        """True when a balcony plant (Balkonkraftwerk) was entered."""
+
+        return bool(self.present and self.kind == "balcony" and self.kwp > 0)
 
 
 class OtherLoad(BaseModel):
@@ -838,7 +890,8 @@ class Tariff(BaseModel):
 
     country: CountryCode = "AT"
     type: TariffType = "fixed"
-    retail_ct_kwh: float = Field(28.0, ge=5, le=80)
+    # Inselanlage: Preis des Ersatzstroms (Generator); 0 = kein Ersatzstrom-Preis.
+    retail_ct_kwh: float = Field(28.0, ge=0, le=80)
     feed_in_ct_kwh: float = Field(8.0, ge=0, le=40)
     feed_in_type: FeedInType = "market"
     price_escalation_pct: float = Field(2.0, ge=-2, le=8)
@@ -908,6 +961,10 @@ class EnergyDemand(BaseModel):
     other_loads: list[OtherLoad] = Field(default_factory=list)
     tariff: Tariff = Field(default_factory=Tariff)
     price_strategy: PriceStrategy = Field(default_factory=PriceStrategy)
+    # 08.12.26: "off_grid" = Inselanlage ohne Netzanschluss. Keine Einspeisung
+    # (Überschuss wird abgeregelt); was PV und Akku nicht decken, kommt vom
+    # Generator / Ersatzstrom zum Preis tariff.retail_ct_kwh.
+    grid_connection: Literal["grid", "off_grid"] = "grid"
     feed_in_limit_kw: float | None = Field(
         default=None,
         ge=0.0,
@@ -1101,6 +1158,10 @@ class Mppt(BaseModel):
     victron_ref: VictronRef | None = Field(
         default=None,
         description="Optional measured power / tracker for this MPPT",
+    )
+    local_pv_inputs: list[int] = Field(
+        default_factory=list,
+        description="PV-Eingänge (1–4) des direkt gelesenen Wechselrichters, deren Leistung zu diesem MPPT gehört",
     )
     inputs: list[StringInput] = Field(
         default_factory=list,
@@ -1804,6 +1865,10 @@ class Inverter(BaseModel):
     victron_ref: VictronRef | None = Field(
         default=None,
         description="Optional Victron device used for this inverter's actual values",
+    )
+    local_source: LocalInverterSource | None = Field(
+        default=None,
+        description="Optional direkt im Heimnetz gelesener Wechselrichter (ohne Home Assistant)",
     )
 
     # A planning site may start with a placeholder inverter and no MPPT yet.

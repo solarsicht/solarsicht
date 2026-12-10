@@ -104,6 +104,7 @@ import {
   stringShadowLevelLabel,
   stringShadowSummary,
   splitModulesByStrings,
+  stringWiringOrder,
 } from '@/lib/stringShadow'
 import {
   moduleKeysFromGrid,
@@ -398,6 +399,17 @@ const selectedFreeModule = computed(() => {
 const totals = computed(() => plannerTotals(planner.value))
 const targetKwp = computed(() => Number(planner.value.sizing_target?.pv_kwp || 0))
 const targetBatteryKwh = computed(() => Number(planner.value.sizing_target?.battery_kwh || 0))
+// Haken nur, wenn DIESE Empfehlung hier per Klick übernommen wurde – ein früher
+// gespeichertes Ziel mit zufällig gleichen Werten zählt nicht (08.12.26).
+const step1AppliedResult = ref(null)
+const step1Applied = computed(() => {
+  const reco = step1Result.value?.recommendation
+  if (!reco || step1RecoStale.value || !(targetKwp.value > 0)) return false
+  if (step1AppliedResult.value !== step1Result.value) return false
+  const pv = Number(reco.pv_kwp?.base) || 0
+  const bat = Number(reco.battery_kwh?.base) || 0
+  return Math.abs(pv - targetKwp.value) < 0.05 && Math.abs(bat - targetBatteryKwh.value) < 0.05
+})
 const targetModules = computed(() => (
   targetKwp.value > 0
     ? Math.ceil(targetKwp.value * 1000 / Math.max(1, Number(plannerModuleType.value?.wp || 410)))
@@ -577,6 +589,17 @@ const heatPumpUsesFuel = computed(() => (
 ))
 const mobilityPreview = computed(() => mobilitySummary(energyDraft.value))
 const demandErrors = computed(() => validateEnergy(energyDraft.value))
+// Inselanlage (08.12.26): kein Netz, keine Einspeisung, Ersatzstrom statt Netzbezug.
+const offGrid = computed(() => energyDraft.value.grid_connection === 'off_grid')
+function setGridConnection(value) {
+  energyDraft.value.grid_connection = value === 'off_grid' ? 'off_grid' : 'grid'
+  if (value === 'off_grid') {
+    // Börsentarif und Einspeisung ergeben ohne Netz keinen Sinn.
+    energyDraft.value.tariff.type = 'fixed'
+  } else if (Number(energyDraft.value.tariff.retail_ct_kwh) < 5) {
+    energyDraft.value.tariff.retail_ct_kwh = 5
+  }
+}
 const countryOptions = [
   { code: 'AT', label: 'Österreich' },
   { code: 'DE', label: 'Deutschland' },
@@ -616,6 +639,39 @@ function setExistingPvPresent(value) {
     if (!(Number(existing.kwp) > 0)) existing.kwp = 5
     if (!existing.operation) existing.operation = 'surplus'
   }
+}
+
+// Balkonkraftwerk (07.12.26): Standardgrößen als Schnellwahl.
+const BALCONY_PRESETS = [
+  { key: '800', label: '800 W ohne Speicher', kwp: 0.8, battery_kwh: 0 },
+  { key: '2000-5', label: '2.000 Wp + 5 kWh Speicher', kwp: 2.0, battery_kwh: 5 },
+  { key: '2000-10', label: '2.000 Wp + 10 kWh Speicher', kwp: 2.0, battery_kwh: 10 },
+  { key: '2000-15', label: '2.000 Wp + 15 kWh Speicher', kwp: 2.0, battery_kwh: 15 },
+]
+function setExistingPvKind(kind) {
+  const existing = energyDraft.value.existing_pv
+  if (existing.kind === kind) return
+  existing.kind = kind
+  if (kind === 'balcony') {
+    applyBalconyPreset(BALCONY_PRESETS[0])
+    existing.tilt = 35
+    existing.azimuth = 180
+  } else {
+    existing.kwp = 5
+    existing.battery_kwh = 0
+    existing.ac_limit_kw = null
+  }
+}
+function applyBalconyPreset(preset) {
+  const existing = energyDraft.value.existing_pv
+  existing.kwp = preset.kwp
+  existing.battery_kwh = preset.battery_kwh
+  existing.ac_limit_kw = 0.8
+  existing.operation = 'surplus'
+}
+function balconyPresetActive(preset) {
+  const existing = energyDraft.value.existing_pv
+  return Number(existing.kwp) === preset.kwp && Number(existing.battery_kwh || 0) === preset.battery_kwh
 }
 
 function setExistingPvOperation(value) {
@@ -856,7 +912,15 @@ const autoLayoutInverter = computed(() => {
   if (plannerInverterMode.value === 'existing') return plannerExistingInverter.value
   if (plannerInverterMode.value !== 'template') return null
   const created = plannerTemplateInverter.value
-  if (created) return created
+  if (created) {
+    // Vorschau mit den Werten der aktuellen Vorlage (gespeichert wird beim
+    // Übernehmen über ensurePlannerInverter).
+    const template = plannerSelectedTemplate.value
+    if (!template) return created
+    const copy = deepClone(created)
+    syncInverterWithTemplate(props.site, copy, template)
+    return copy
+  }
   const template = plannerSelectedTemplate.value
   if (!template) return null
   // Vorschau vor dem Anlegen: MPPT-IDs nur vorläufig; in Schritt 5 ist der
@@ -1131,6 +1195,44 @@ const moduleStringIndex = computed(() => {
   }
   return map
 })
+// Verkabelung je String (08.12.26): gestrichelte Linie in Verschaltungs-
+// reihenfolge (Schlange), Plus am Anfang, Minus am Ende.
+const showWiring = ref(true)
+const surfaceWiring = computed(() => {
+  const surface = selectedSurface.value
+  const preview = surfacePreview.value
+  if (!surface || !preview?.modules?.length || !showWiring.value) return []
+  const groups = new Map()
+  for (const module of preview.modules) {
+    if (module.state !== 'usable') continue
+    const key = `cell:${module.row}:${module.col}`
+    const index = moduleStringIndex.value.get(`${surface.id}|${key}`) ?? 0
+    if (!groups.has(index)) groups.set(index, [])
+    groups.get(index).push({ ...module, kind: 'cell', key })
+  }
+  const all = [...groups.values()].flat()
+  const middleX = all.reduce((sum, module) => sum + module.x + module.width / 2, 0) / Math.max(1, all.length)
+  const centerOf = (module) => [module.x + module.width / 2, module.y + module.height / 2]
+  return [...groups.entries()].sort((a, b) => a[0] - b[0]).map(([index, modules]) => {
+    // Anschluss (Plus/Minus) an die Seite zur Dachmitte legen – dort laufen
+    // die Kabel zum Wechselrichter zusammen.
+    const normal = stringWiringOrder(modules)
+    const flipped = stringWiringOrder(modules.map((module) => ({ ...module, col: -Number(module.col) })))
+    const ordered = Math.abs(centerOf(flipped[0])[0] - middleX) < Math.abs(centerOf(normal[0])[0] - middleX)
+      ? flipped
+      : normal
+    const centers = ordered.map(centerOf)
+    const size = Math.min(...ordered.map((module) => Math.min(module.width, module.height)))
+    return {
+      index,
+      points: centers.map(([x, y]) => `${x.toFixed(3)},${y.toFixed(3)}`).join(' '),
+      plus: centers[0],
+      minus: centers[centers.length - 1],
+      radius: Math.max(0.06, Math.min(0.16, size * 0.16)),
+    }
+  }).filter((item) => item.points)
+})
+
 function moduleStringColor(surfaceId, key, fallback = '#1d4ed8') {
   const index = moduleStringIndex.value.get(`${surfaceId}|${key}`)
   return index === undefined ? fallback : STRING_COLORS[index % STRING_COLORS.length]
@@ -1627,6 +1729,41 @@ function inverterFromTemplate(site, template, inverterIndex) {
   return inv
 }
 
+// Vorlage wurde aktualisiert (z. B. Deye 20K: 2+1 → 2+2 Strings): die
+// elektrischen Werte eines schon angelegten Wechselrichters nachziehen.
+// IDs, Namen und Datenquellen bleiben erhalten. 07.12.26
+function syncInverterWithTemplate(site, inverter, template) {
+  const mpptTemplates = template?.mppts || []
+  if (!inverter || !mpptTemplates.length) return false
+  let changed = false
+  const set = (target, key, value) => {
+    if (value === undefined || value === null || value === '') return
+    if (target[key] !== value) {
+      target[key] = value
+      changed = true
+    }
+  }
+  for (const key of ['max_dc_voltage_v', 'mppt_min_v', 'mppt_max_v', 'start_voltage_v']) {
+    set(inverter, key, template[key])
+  }
+  if (!Array.isArray(inverter.mppts)) inverter.mppts = []
+  mpptTemplates.forEach((mpptTemplate, mpptIndex) => {
+    let mppt = inverter.mppts[mpptIndex]
+    if (!mppt) {
+      mppt = normalizeMppt(defaultMppt(site, mpptIndex + 1, {
+        name: `MPPT ${mpptIndex + 1}`,
+        power_kwp: 5,
+      }), site)
+      inverter.mppts.push(mppt)
+      changed = true
+    }
+    set(mppt, 'input_count', mpptTemplate.input_count)
+    set(mppt, 'max_input_current_a', mpptTemplate.max_input_current_a)
+    set(mppt, 'max_short_circuit_current_a', mpptTemplate.max_short_circuit_current_a)
+  })
+  return changed
+}
+
 async function ensurePlannerInverter() {
   if (planner.value.design_max_voltage_v === '' || planner.value.design_max_voltage_v === undefined) {
     planner.value.design_max_voltage_v = null
@@ -1680,6 +1817,8 @@ async function ensurePlannerInverter() {
           inverter = inverterFromTemplate(next, item, next.inverters.length)
           next.inverters.push(inverter)
         }
+      } else {
+        syncInverterWithTemplate(next, inverter, item)
       }
       ensured.push(inverter)
     }
@@ -2191,11 +2330,14 @@ async function applyStep1Suggestion() {
     toast.error('Die Kurzempfehlung enthält kein PV-Ziel.')
     return
   }
+  const result = step1Result.value
   await applySizingVariant({
     key: recommendation.variant || 'economics',
     pv_kwp: pvKwp,
     battery_kwh: Number(recommendation.battery_kwh?.base) || 0,
   }, { source: 'step1' })
+  // Erfolg erkennt step1Applied daran, dass das Ziel jetzt den Werten entspricht.
+  if (step1Result.value === result) step1AppliedResult.value = result
 }
 
 function openInverterStepFromHint() {
@@ -2285,9 +2427,12 @@ function fillToTarget() {
 // „Dach nach Vorschlag belegen“
 // ---------------------------------------------------------------------------
 function setAutoLayoutTargetMode(mode) {
-  if (!['target', 'maximize'].includes(mode) || autoLayoutTargetMode.value === mode) return
+  if (!['target', 'maximize'].includes(mode)) return
   autoLayoutTargetMode.value = mode
   autoLayoutPreview.value = null
+  // 08.12.26: Der Knopf soll sichtbar etwas tun – sofort die Vorschau für
+  // diese Betriebsart zeigen (übernommen wird erst mit „Übernehmen“).
+  if (autoLayoutReady.value) previewAutoLayout()
 }
 
 function previewAutoLayout() {
@@ -2361,7 +2506,7 @@ async function compareLayoutVariants() {
   try {
     const wp = Number(plannerModuleType.value?.wp || 410)
     const defs = [
-      { key: 'best', label: 'Beste Fläche zuerst', plan: buildAutoLayout(autoLayoutInput()) },
+      { key: 'best', label: 'Beste Fläche zuerst', plan: buildAutoLayout(autoLayoutInput({ strategy: 'yield' })) },
       { key: 'split', label: 'Auf die Flächen aufgeteilt', plan: buildAutoLayout(autoLayoutInput({ strategy: 'balanced' })) },
       { key: 'max', label: 'Wechselrichter ausreizen', plan: buildAutoLayout(autoLayoutInput({ targetMode: 'maximize', strategy: 'balanced' })) },
     ]
@@ -2626,9 +2771,37 @@ function fallbackFromPolygon(polygon) {
   }
 }
 
-function loadDraft() {
+// „Neu beginnen“ (07.12.26): alles auf Anfang – Bedarf, Speicher, Haus, Dach,
+// Flächen, Module, Nachbarn und Ziel. Eigene Modultypen bleiben. Gespeichert
+// wird erst beim Weiterklicken bzw. mit „Planer speichern“.
+const confirmResetPlanner = ref(false)
+let planningLoad = Promise.resolve()
+async function resetPlanner() {
+  const fresh = defaultPlanner()
+  const ownModules = (planner.value.module_types || []).filter(
+    (item) => !fresh.module_types.some((template) => template.id === item.id),
+  )
+  fresh.module_types = [...fresh.module_types, ...deepClone(ownModules)]
+  const country = energyDraft.value?.country || props.site.energy?.country || 'AT'
+  loadDraft({ ...props.site, planner: fresh })
+  confirmResetPlanner.value = false
+  // loadDraft lädt Bedarf/Speicher vom Server nach – danach überschreiben.
+  try {
+    await planningLoad
+  } catch {
+    // Standardwerte unten setzen trotzdem.
+  }
+  energyDraft.value = normalizeEnergy(defaultEnergy(country), country)
+  batteryDraft.value = normalizeBattery(defaultBattery(country))
+  step1Result.value = null
+  step1Error.value = ''
+  toast.success('Planer geleert – Bedarf, Speicher, Haus und Dach stehen wieder auf Anfang.')
+}
+
+function loadDraft(sourceSite = props.site) {
   initializing.value = true
-  planner.value = plannerFromSite(props.site)
+  confirmResetPlanner.value = false
+  planner.value = plannerFromSite(sourceSite)
   if (!planner.value.module_type_id) {
     planner.value.module_type_id = planner.value.module_types[0]?.id || null
   }
@@ -2694,7 +2867,7 @@ function loadDraft() {
     applyRoofToSurfaces()
   }
   selectedSurfaceId.value = planner.value.surfaces[0]?.id || ''
-  loadPlanningData()
+  planningLoad = loadPlanningData()
   nextTick(() => {
     initializing.value = false
     mapFitToken.value += 1
@@ -2704,7 +2877,7 @@ function loadDraft() {
 watch(
   () => props.open,
   (open) => {
-    if (open) loadDraft()
+    if (open) loadDraft(props.site)
   },
   { immediate: true },
 )
@@ -2832,8 +3005,37 @@ function applyRoofToSurfaces() {
   }
 }
 
+// Anderes Haus gewählt (> 30 m entfernt)? Dann gehören Dachflächen mit
+// Raster, Aussparungen, Kamin/Dachfenstern, freien Modulen, Dachteile und
+// Nachbarn zum alten Haus und dürfen nicht mitwandern. 07.12.26
+function polygonCenter(polygon) {
+  const points = (polygon || []).filter((point) => Number.isFinite(Number(point?.[0])))
+  if (!points.length) return null
+  return [
+    points.reduce((sum, point) => sum + Number(point[0]), 0) / points.length,
+    points.reduce((sum, point) => sum + Number(point[1]), 0) / points.length,
+  ]
+}
+function isOtherHouse(polygon) {
+  const before = polygonCenter(planner.value.own_building?.polygon)
+  const after = polygonCenter(polygon)
+  if (!before || !after) return false
+  const dLat = (after[0] - before[0]) * 111320
+  const dLon = (after[1] - before[1]) * 111320 * Math.cos((before[0] * Math.PI) / 180)
+  return Math.hypot(dLat, dLon) > 30
+}
+function clearHouseSpecificData() {
+  planner.value.surfaces = []
+  planner.value.roof_parts = []
+  planner.value.neighbors = []
+  selectedSurfaceId.value = ''
+  autoLayoutPreview.value = null
+  toast.info('Anderes Haus: Dachflächen, Kamin/Dachfenster und Nachbarn vom vorigen Haus wurden entfernt.')
+}
+
 function selectOwn(building) {
   if (!building?.polygon?.length) return
+  if (isOtherHouse(building.polygon)) clearHouseSpecificData()
   planner.value.own_building = {
     osm_id: String(building.id),
     polygon: deepClone(building.polygon),
@@ -2848,6 +3050,9 @@ function selectOwn(building) {
 }
 
 function useFallback() {
+  if (isOtherHouse(rectanglePolygon(
+    fallback.value.lat, fallback.value.lon, fallback.value.length, fallback.value.width, fallback.value.bearing,
+  ))) clearHouseSpecificData()
   fallbackEnabled.value = true
   selectedOwnId.value = ''
   roofSuggestionDismissed.value = false
@@ -3138,17 +3343,82 @@ function centerGrid(surface) {
   surface.grid_offset_y_m = 0
 }
 
+// ---- String-Pinsel (07.12.26): Module gezielt einem String zuordnen ----
+// null = automatisch (wie bisher), sonst der Schlüssel des Strings.
+const stringBrush = ref(null)
+watch(selectedSurfaceId, () => { stringBrush.value = null })
+
+/** Aktuelle Modul-Listen je String einer Fläche (nur bei ≥ 2 Strings). */
+function surfaceStringLists(surface) {
+  const strings = resolvedStrings.value.filter((item) => item.surfaceId === surface.id)
+  if (strings.length < 2) return null
+  const lists = strings.map(() => [])
+  const prefix = `${surface.id}|`
+  for (const [mapKey, index] of moduleStringIndex.value.entries()) {
+    if (mapKey.startsWith(prefix) && lists[index]) lists[index].push(mapKey.slice(prefix.length))
+  }
+  return { strings, lists }
+}
+
+function saveStringLists(surface, data) {
+  surface.string_modules = data.lists.map((modules, index) => ({
+    modules,
+    mppt_id: data.strings[index]?.mpptId || null,
+    input_index: data.strings[index]?.inputIndex || null,
+  }))
+}
+
 function toggleCell(surface, cell) {
   if (!surface || !cell || cell.clipped || cell.obstacle || cell.inOtherPart) return
   const key = `${cell.row}:${cell.col}`
+  const moduleKey = `cell:${key}`
   const current = normalizeExcludedCells(
     surface.excluded_cells, surface.rows, surface.cols,
   )
   const exists = current.some(([row, col]) => `${row}:${col}` === key)
+  // Zuordnung vor der Änderung festhalten, damit sie erhalten bleibt.
+  const data = surfaceStringLists(surface)
+  const manual = Array.isArray(surface.string_modules) && surface.string_modules.length >= 2
+  const brushIndex = data && stringBrush.value
+    ? data.strings.findIndex((item) => item.key === stringBrush.value)
+    : -1
   pushUndo(surface)
+  if (data && brushIndex >= 0) {
+    const owner = data.lists.findIndex((list) => list.includes(moduleKey))
+    if (!exists && owner !== brushIndex) {
+      // Gesetztes Modul eines anderen Strings → in den gewählten String.
+      if (owner >= 0) data.lists[owner] = data.lists[owner].filter((item) => item !== moduleKey)
+      data.lists[brushIndex].push(moduleKey)
+      saveStringLists(surface, data)
+      return
+    }
+    if (exists) {
+      surface.excluded_cells = current.filter(([row, col]) => `${row}:${col}` !== key)
+      data.lists[brushIndex].push(moduleKey)
+    } else {
+      surface.excluded_cells = [...current, [cell.row, cell.col]]
+      data.lists[brushIndex] = data.lists[brushIndex].filter((item) => item !== moduleKey)
+    }
+    saveStringLists(surface, data)
+    return
+  }
   surface.excluded_cells = exists
     ? current.filter(([row, col]) => `${row}:${col}` !== key)
     : [...current, [cell.row, cell.col]]
+  // Eigene Zuordnung (Pinsel/„Strings verteilen“) nicht verlieren: Entfernen
+  // nimmt das Modul heraus, Einsetzen gibt es dem kürzesten String.
+  if (data && manual) {
+    if (exists) {
+      let shortest = 0
+      data.lists.forEach((list, index) => {
+        if (list.length < data.lists[shortest].length) shortest = index
+      })
+      data.lists[shortest].push(moduleKey)
+    } else {
+      data.lists = data.lists.map((list) => list.filter((item) => item !== moduleKey))
+    }
+    saveStringLists(surface, data)
+  }
 }
 
 function resetExcludedCells(surface) {
@@ -3185,6 +3455,7 @@ function surfaceSnapshot(surface) {
     excluded_cells: deepClone(surface.excluded_cells || []),
     free_modules: deepClone(surface.free_modules || []),
     roof_obstacles: deepClone(surface.roof_obstacles || []),
+    string_modules: deepClone(surface.string_modules || []),
   }
 }
 
@@ -3202,6 +3473,7 @@ function undoLast() {
   surface.excluded_cells = deepClone(snapshot.excluded_cells)
   surface.free_modules = deepClone(snapshot.free_modules)
   surface.roof_obstacles = deepClone(snapshot.roof_obstacles)
+  if (snapshot.string_modules) surface.string_modules = deepClone(snapshot.string_modules)
   selectedSurfaceId.value = snapshot.surfaceId
   if (selectedFreeModuleId.value
     && !(surface.free_modules || []).some((item) => item.id === selectedFreeModuleId.value)) {
@@ -3235,7 +3507,8 @@ function freeFacePoints(corners) {
 
 function freePointsString(corners) {
   // Flächen-y zeigt zum First, im SVG nach unten – deshalb gespiegelt.
-  return freeFacePoints(corners).map(([u, v]) => `${u},${-v}`).join(' ')
+  const mirror = surfacePreview.value?.mirror ?? 1
+  return freeFacePoints(corners).map(([u, v]) => `${mirror * u},${-v}`).join(' ')
 }
 
 function focusSurfaceView() {
@@ -3383,8 +3656,8 @@ function handleSurfaceKeydown(event) {
   }
   const step = event.shiftKey ? 0.1 : 0.01
   const moves = {
-    ArrowLeft: [-step, 0],
-    ArrowRight: [step, 0],
+    ArrowLeft: [-(surfacePreview.value?.mirror ?? 1) * step, 0],
+    ArrowRight: [(surfacePreview.value?.mirror ?? 1) * step, 0],
     ArrowUp: [0, -(surfacePreview.value?.sign ?? -1) * step],
     ArrowDown: [0, (surfacePreview.value?.sign ?? -1) * step],
   }
@@ -3658,7 +3931,7 @@ function eventToFace(event) {
     pt.x = Number(event.clientX) || 0
     pt.y = Number(event.clientY) || 0
     const local = pt.matrixTransform(matrix.inverse())
-    if (Number.isFinite(local.x) && Number.isFinite(local.y)) return [local.x, (preview.sign ?? -1) * local.y]
+    if (Number.isFinite(local.x) && Number.isFinite(local.y)) return [(preview.mirror ?? 1) * local.x, (preview.sign ?? -1) * local.y]
   }
   const rect = svg.getBoundingClientRect?.()
   if (!rect) return null
@@ -3666,7 +3939,7 @@ function eventToFace(event) {
   if (!(vw > 0) || !(vh > 0) || !(rect.width > 0) || !(rect.height > 0)) return null
   const x = vx + ((Number(event.clientX) || 0) - rect.left) / rect.width * vw
   const svgY = vy + ((Number(event.clientY) || 0) - rect.top) / rect.height * vh
-  return [x, (preview.sign ?? -1) * svgY]
+  return [(preview.mirror ?? 1) * x, (preview.sign ?? -1) * svgY]
 }
 
 function startObstacleDrag(obstacle, event) {
@@ -3961,7 +4234,7 @@ function surfaceEventFacePoint(event) {
         point.x = clientX
         point.y = clientY
         const local = point.matrixTransform(ctm.inverse())
-        return { x: Number(local.x), y: -Number(local.y) }
+        return { x: (surfacePreview.value?.mirror ?? 1) * Number(local.x), y: -Number(local.y) }
       }
     } catch {
       // Fallback unten (z. B. In-Memory-Renderer ohne echte SVG-Matrix).
@@ -3975,7 +4248,7 @@ function surfaceEventFacePoint(event) {
   if (viewBox.length !== 4 || !(rect?.width > 0) || !(rect?.height > 0)) return null
   const [vx, vy, vw, vh] = viewBox
   return {
-    x: vx + ((clientX - rect.left) / rect.width) * vw,
+    x: (surfacePreview.value?.mirror ?? 1) * (vx + ((clientX - rect.left) / rect.width) * vw),
     y: -(vy + ((clientY - rect.top) / rect.height) * vh),
   }
 }
@@ -4050,22 +4323,35 @@ function faceSvgSign(surface, frame = surfaceFrame(surface)) {
   return eyUpslope < -0.5 ? 1 : -1
 }
 
+// Waagrechte Laufrichtung: Die Ansicht zeigt die Fläche so, wie man sie von
+// außen (vor der Traufe stehend) sieht. Läuft das Raster (u) dabei nach links,
+// wird die Ansicht gespiegelt (z. B. Westseite eines Satteldachs).
+function faceSvgMirror(surface, frame = surfaceFrame(surface)) {
+  const azimuth = Number(surface?.azimuth)
+  if (surface?.kind !== 'roof' || !Number.isFinite(azimuth) || !frame?.ex) return 1
+  if (!(Number(surface?.tilt) > 0.5)) return 1
+  const up = [-Math.sin(azimuth * Math.PI / 180), -Math.cos(azimuth * Math.PI / 180)]
+  const right = [up[1], -up[0]]
+  return frame.ex[0] * right[0] + frame.ex[1] * right[1] < -0.2 ? -1 : 1
+}
+
 const surfacePreview = computed(() => {
   const surface = selectedSurface.value
   if (!surface) return null
   const frame = surfaceFrame(surface)
   const sign = faceSvgSign(surface, frame)
+  const mirror = faceSvgMirror(surface, frame)
   const grid = selectedGrid.value
   const faceHeight = Math.max(frame.height, 0.5)
   // Normalfall: Flächen-y läuft von der Traufe (0) zum First → gespiegelt.
   // Ältere Satteldach-Flächen (v vom First weg) bleiben ungespiegelt.
-  const toSvg = (u, v) => [u, sign * v]
+  const toSvg = (u, v) => [mirror * u, sign * v]
   const points = frame.facePoints.map(([u, v]) => toSvg(u, v).join(',')).join(' ')
   const gap = grid?.cellWidth
     ? Math.min(grid.cellWidth, grid.cellHeight) * 0.04
     : 0
   const modules = (grid?.cells || []).slice(0, 4000).map((cell) => {
-    const x = cell.x + gap / 2
+    const x = (mirror < 0 ? -(cell.x + cell.width) : cell.x) + gap / 2
     // Rechteck-Oberkante im SVG (je nach Laufrichtung von v).
     const y = (sign < 0 ? -(cell.y + cell.height) : cell.y) + gap / 2
     const width = Math.max(0.02, cell.width - gap)
@@ -4141,8 +4427,9 @@ const surfacePreview = computed(() => {
   const maxV = Math.max(faceHeight, ...allV)
   const pad = Math.max(0.2, Math.max(maxU - minU, maxV - minV) * 0.04)
   return {
-    viewBox: `${minU - pad} ${(sign < 0 ? -maxV : minV) - pad} ${maxU - minU + pad * 2} ${maxV - minV + pad * 2}`,
+    viewBox: `${(mirror < 0 ? -maxU : minU) - pad} ${(sign < 0 ? -maxV : minV) - pad} ${maxU - minU + pad * 2} ${maxV - minV + pad * 2}`,
     sign,
+    mirror,
     points,
     modules,
     obstacles,
@@ -4202,7 +4489,7 @@ const shadowOverlay = computed(() => {
   if (!showShadow.value || !shadowPreview.value) return []
   return shadowPreview.value.polygons.map((item) => ({
     ...item,
-    points: item.polygon.map(([u, v]) => `${u},${(surfacePreview.value?.sign ?? -1) * v}`).join(' '),
+    points: item.polygon.map(([u, v]) => `${(surfacePreview.value?.mirror ?? 1) * u},${(surfacePreview.value?.sign ?? -1) * v}`).join(' '),
   }))
 })
 
@@ -4213,7 +4500,12 @@ const shadowSunHint = computed(() => {
   if (!preview.inFront) {
     return 'Sonne steht hinter der Fläche – kein Schatten (das Modul liegt im Eigenschatten).'
   }
-  return `Sonne: ${Math.round(preview.elevation)}° hoch, Azimut ${Math.round(preview.azimuth)}°`
+  const base = `Sonne: ${Math.round(preview.elevation)}° hoch, Azimut ${Math.round(preview.azimuth)}°`
+  if (preview.weak) {
+    return `${base} – trifft die Fläche nur streifend (${Math.round(preview.incidenceDeg)}° Einfallswinkel, `
+      + `ca. ${Math.round(preview.directOnPlane)} W/m² direkt). Der Schatten kostet jetzt praktisch keinen Ertrag.`
+  }
+  return base
 })
 
 const surfaceHasShadowChimney = computed(() => (
@@ -4862,14 +5154,15 @@ const printSurfaces = computed(() => planner.value.surfaces.map((surface) => {
   const grid = surfaceModuleGrid(planner.value, surface)
   // Druck = dieselbe Ansicht wie am Bildschirm: First oben, Traufe unten.
   const sign = faceSvgSign(surface, frame)
-  const toSvg = (u, v) => [u, sign * v]
+  const mirror = faceSvgMirror(surface, frame)
+  const toSvg = (u, v) => [mirror * u, sign * v]
   const gap = grid.cellWidth ? Math.min(grid.cellWidth, grid.cellHeight) * 0.04 : 0
   const modules = grid.cells.slice(0, 4000).map((cell) => {
     const width = Math.max(0.02, cell.width - gap)
     const height = Math.max(0.02, cell.height - gap)
     return {
       ...cell,
-      x: cell.x + gap / 2,
+      x: (mirror < 0 ? -(cell.x + cell.width) : cell.x) + gap / 2,
       y: (sign < 0 ? -(cell.y + cell.height) : cell.y) + gap / 2,
       width,
       height,
@@ -4907,7 +5200,9 @@ const printSurfaces = computed(() => planner.value.surfaces.map((surface) => {
       number: index + 1,
       faceCorners,
       points: faceCorners.map(([u, v]) => toSvg(u, v).join(',')).join(' '),
-      left_cm: Math.round((Number(info.x_m) || 0) * 100),
+      left_cm: Math.round((mirror < 0
+        ? frame.width - Math.max(...faceCorners.map((point) => point[0]))
+        : (Number(info.x_m) || 0)) * 100),
       bottom_cm: Math.round((Number(info.y_m) || 0) * 100),
       orientationLabel: freeOrientationLabel(info.orientation),
       shadow: printShadowEntry(surface.id, `free:${info.id}`),
@@ -4929,13 +5224,13 @@ const printSurfaces = computed(() => planner.value.surfaces.map((surface) => {
     frame,
     faceHeight,
     points: frame.facePoints.map(([u, v]) => toSvg(u, v).join(',')).join(' '),
-    viewBox: `${minU - pad} ${(sign < 0 ? -maxV : minV) - pad} ${width + pad * 2} ${height + pad * 2}`,
+    viewBox: `${(mirror < 0 ? -maxU : minU) - pad} ${(sign < 0 ? -maxV : minV) - pad} ${width + pad * 2} ${height + pad * 2}`,
     modules,
     obstacles,
     freeModules,
     margins: {
-      left: Math.max(0, grid.originX),
-      right: Math.max(0, frame.width - (grid.originX + grid.gridWidth)),
+      left: Math.max(0, mirror < 0 ? frame.width - (grid.originX + grid.gridWidth) : grid.originX),
+      right: Math.max(0, mirror < 0 ? grid.originX : frame.width - (grid.originX + grid.gridWidth)),
       top: Math.max(0, frame.height - (grid.originY + grid.gridHeight)),
       bottom: Math.max(0, grid.originY),
     },
@@ -5130,9 +5425,36 @@ async function printPlanner() {
   }
 }
 
+// Standort folgt dem Haus (08.12.26): Liegt das im Planer gewählte Haus
+// deutlich neben dem gespeicherten Standort (anderes Haus, Standort nur grob
+// gesetzt), rechnen Sonnenstand, Wetter und Horizont sonst am falschen Ort.
+const HOUSE_LOCATION_SYNC_M = 150
+function houseLocationShift(site, building) {
+  const polygon = Array.isArray(building?.polygon) ? building.polygon : []
+  const points = polygon
+    .map((point) => [Number(point?.[0]), Number(point?.[1])])
+    .filter(([lat, lon]) => Number.isFinite(lat) && Number.isFinite(lon))
+  if (points.length < 3) return null
+  const lat = points.reduce((sum, point) => sum + point[0], 0) / points.length
+  const lon = points.reduce((sum, point) => sum + point[1], 0) / points.length
+  const siteLat = Number(site?.latitude)
+  const siteLon = Number(site?.longitude)
+  if (!Number.isFinite(siteLat) || !Number.isFinite(siteLon)) return null
+  const dLat = (lat - siteLat) * 111320
+  const dLon = (lon - siteLon) * 111320 * Math.cos((siteLat * Math.PI) / 180)
+  const distance = Math.hypot(dLat, dLon)
+  if (distance <= HOUSE_LOCATION_SYNC_M) return null
+  return { latitude: Number(lat.toFixed(6)), longitude: Number(lon.toFixed(6)), distance }
+}
+
 async function persist({ quiet = false } = {}) {
   const baseSite = state.site || props.site
   const next = deepClone(baseSite)
+  const shift = houseLocationShift(baseSite, planner.value.own_building)
+  if (shift) {
+    next.latitude = shift.latitude
+    next.longitude = shift.longitude
+  }
   next.energy = deepClone(normalizeEnergy(energyDraft.value, energyDraft.value.country))
   next.battery = deepClone(normalizeBattery(batteryDraft.value))
   const mpptIds = (baseSite.inverters || []).flatMap((inverter) => (
@@ -5145,6 +5467,15 @@ async function persist({ quiet = false } = {}) {
   })
   const saved = await saveSite(next, { quiet })
   if (saved) planner.value = plannerFromSite(saved)
+  if (saved && shift) {
+    const km = shift.distance >= 1000
+      ? `${(shift.distance / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1 })} km`
+      : `${Math.round(shift.distance)} m`
+    toast.info(
+      `Standort auf dein Haus gesetzt (${km} vom bisherigen Standort). `
+      + 'Bitte unter „Standort“ die Höhe über Meer prüfen und danach die Prognose aktualisieren.',
+    )
+  }
   return saved
 }
 
@@ -6824,7 +7155,58 @@ function close() {
                 </div>
               </div>
 
-              <div v-if="existingPv.present" class="mt-3 space-y-2">
+              <div v-if="existingPv.present" class="mt-3 flex flex-wrap items-center gap-2">
+                <span class="text-[10.5px] font-semibold text-ink">Art der Anlage</span>
+                <div class="segmented" role="group" aria-label="Art der bestehenden Anlage">
+                  <button type="button" :aria-pressed="existingPv.kind !== 'balcony'" @click="setExistingPvKind('roof')">Dachanlage</button>
+                  <button type="button" :aria-pressed="existingPv.kind === 'balcony'" @click="setExistingPvKind('balcony')">Balkonkraftwerk</button>
+                </div>
+              </div>
+
+              <div v-if="existingPv.present && existingPv.kind === 'balcony'" class="mt-3 space-y-2">
+                <div class="flex flex-wrap gap-1.5">
+                  <button
+                    v-for="preset in BALCONY_PRESETS"
+                    :key="preset.key"
+                    type="button"
+                    class="rounded-full border px-2.5 py-1 text-[10.5px] font-semibold transition"
+                    :class="balconyPresetActive(preset)
+                      ? 'border-accent-500 bg-accent-50 text-accent-800 dark:bg-accent-950/40 dark:text-accent-200'
+                      : 'border-line bg-raised/40 text-muted hover:text-ink'"
+                    @click="applyBalconyPreset(preset)"
+                  >
+                    {{ preset.label }}
+                  </button>
+                </div>
+                <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                  <label class="block">
+                    <span class="label mb-1 text-[10px]">Modulleistung (kWp)</span>
+                    <input v-model.number="energyDraft.existing_pv.kwp" type="number" min="0" max="10" step="0.1" class="input input-sm" />
+                  </label>
+                  <label class="block">
+                    <span class="label mb-1 text-[10px]">Speicher (kWh, 0 = keiner)</span>
+                    <input v-model.number="energyDraft.existing_pv.battery_kwh" type="number" min="0" max="30" step="0.5" class="input input-sm" />
+                  </label>
+                  <label class="block">
+                    <span class="label mb-1 text-[10px]">Ausrichtung (Azimut, °)</span>
+                    <input v-model.number="energyDraft.existing_pv.azimuth" type="number" min="0" max="360" step="5" class="input input-sm" />
+                    <span class="mt-1 block text-[9px] text-faint">180 = Süd, 90 = Ost, 270 = West</span>
+                  </label>
+                  <label class="block">
+                    <span class="label mb-1 text-[10px]">Neigung (°)</span>
+                    <input v-model.number="energyDraft.existing_pv.tilt" type="number" min="0" max="90" step="1" class="input input-sm" />
+                    <span class="mt-1 block text-[9px] text-faint">Am Geländer senkrecht = 90°</span>
+                  </label>
+                </div>
+                <p class="rounded-lg border border-line bg-raised/30 px-2 py-1.5 text-[10px] leading-relaxed text-muted">
+                  Das Balkonkraftwerk gibt höchstens <b class="text-ink">800 W</b> ins Hausnetz ab. Wir rechnen
+                  stündlich, wie viel davon dein Haus selbst verbraucht (mit Speicher auch abends) und planen
+                  die neue Anlage für den restlichen Bedarf. Eingespeister Überschuss bringt beim
+                  Balkonkraftwerk normalerweise kein Geld und zählt nicht.
+                </p>
+              </div>
+
+              <div v-if="existingPv.present && existingPv.kind !== 'balcony'" class="mt-3 space-y-2">
                 <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
                   <label class="block">
                     <span class="label mb-1 text-[10px]">Leistung (kWp)</span>
@@ -7073,12 +7455,26 @@ function close() {
             </div>
 
             <div class="rounded-2xl border border-line bg-card p-3">
-              <p class="text-[11px] font-semibold text-ink">Strompreis &amp; Einspeisung</p>
-              <p class="text-[10px] leading-relaxed text-faint">
+              <p class="text-[11px] font-semibold text-ink">{{ offGrid ? 'Inselanlage & Ersatzstrom' : 'Strompreis & Einspeisung' }}</p>
+              <div class="segmented mt-2" role="group" aria-label="Netzanschluss">
+                <button type="button" :aria-pressed="!offGrid" @click="setGridConnection('grid')">
+                  Mit Netzanschluss
+                </button>
+                <button type="button" :aria-pressed="offGrid" @click="setGridConnection('off_grid')">
+                  Insel (kein Netz)
+                </button>
+              </div>
+              <p v-if="offGrid" class="mt-2 text-[10px] leading-relaxed text-faint">
+                Ohne Netz gibt es keine Einspeisung: Was Haus, Akku und Warmwasser nicht
+                aufnehmen, wird abgeregelt. Was PV und Akku nicht decken, rechnen wir als
+                Ersatzstrom vom Generator. Trag dessen Kosten ein (Sprit + Wartung), oder 0,
+                wenn du nur sehen willst, wie viel fehlt.
+              </p>
+              <p v-if="!offGrid" class="mt-2 text-[10px] leading-relaxed text-faint">
                 Festpreis oder dynamischer Börsentarif. Beim dynamischen Tarif rechnen wir
                 stündlich mit echten Day-Ahead-Preisen (Energy-Charts, Fallback aWATTar).
               </p>
-              <div class="segmented mt-2" role="group" aria-label="Tarifart">
+              <div v-if="!offGrid" class="segmented mt-2" role="group" aria-label="Tarifart">
                 <button
                   type="button"
                   :aria-pressed="energyDraft.tariff.type !== 'dynamic'"
@@ -7095,9 +7491,12 @@ function close() {
                 </button>
               </div>
               <div class="mt-2 space-y-2">
-                <label v-if="energyDraft.tariff.type !== 'dynamic'" class="block">
-                  <span class="label mb-1 text-[10px]">Strompreis (ct/kWh)</span>
-                  <input v-model.number="energyDraft.tariff.retail_ct_kwh" type="number" min="5" max="80" step="0.1" class="input input-sm" />
+                <label v-if="energyDraft.tariff.type !== 'dynamic' || offGrid" class="block">
+                  <span class="label mb-1 text-[10px]">{{ offGrid ? 'Ersatzstrom vom Generator (ct/kWh)' : 'Strompreis (ct/kWh)' }}</span>
+                  <input v-model.number="energyDraft.tariff.retail_ct_kwh" type="number" :min="offGrid ? 0 : 5" max="80" step="0.1" class="input input-sm" />
+                  <span v-if="offGrid" class="mt-1 block text-[9px] text-faint">
+                    Richtwert Benzin-/Dieselgenerator: etwa 50–80 ct/kWh inkl. Wartung.
+                  </span>
                 </label>
                 <div v-else class="space-y-2 rounded-lg border border-accent-200 bg-accent-50/40 p-2 dark:border-accent-900/50 dark:bg-accent-950/10">
                   <p class="text-[10px] leading-relaxed text-muted">
@@ -7127,7 +7526,7 @@ function close() {
                     an deinen Tarif anpassen.
                   </p>
                 </div>
-                <label class="block">
+                <label v-if="!offGrid" class="block">
                   <span class="label mb-1 text-[10px]">
                     {{ energyDraft.tariff.type === 'dynamic' ? 'Feste Einspeisevergütung (ct/kWh)' : 'Einspeisevergütung (ct/kWh)' }}
                   </span>
@@ -7147,7 +7546,7 @@ function close() {
                     Negative Börsenpreise auch bei der Einspeisung weitergeben (sonst mindestens 0 ct).
                   </span>
                 </label>
-                <label class="block">
+                <label v-if="!offGrid" class="block">
                   <span class="label mb-1 text-[10px]">Einspeisebegrenzung (kW, optional)</span>
                   <input v-model.number="energyDraft.feed_in_limit_kw" type="number" min="0" max="100" step="0.1" class="input input-sm" placeholder="leer = keine Begrenzung" />
                   <span class="mt-1 block text-[9px] text-faint">
@@ -7156,7 +7555,7 @@ function close() {
                   </span>
                 </label>
                 <button
-                  v-if="existingPv.present"
+                  v-if="existingPv.present && !offGrid"
                   type="button"
                   class="btn-ghost btn-xs text-left"
                   @click="useApprovedFeedInLimit"
@@ -7324,11 +7723,12 @@ function close() {
                 type="button"
                 class="btn-primary btn-sm"
                 :disabled="applyingVariant"
+                :title="step1Applied ? 'Dieser Vorschlag ist schon als Ziel übernommen.' : 'PV-Größe und Akku als Ziel für die Planung übernehmen.'"
                 @click="applyStep1Suggestion"
               >
                 <AppIcon v-if="applyingVariant" name="refresh" :size="13" class="animate-spin" />
-                <AppIcon v-else name="check" :size="13" />
-                Diesen Vorschlag übernehmen
+                <AppIcon v-else-if="step1Applied" name="check" :size="13" />
+                {{ step1Applied ? 'Vorschlag übernommen' : 'Diesen Vorschlag übernehmen' }}
               </button>
               <button
                 type="button"
@@ -7361,10 +7761,17 @@ function close() {
               <span class="label mb-1 text-[10px]">Umkreis (m)</span>
               <input v-model.number="radius" type="number" min="10" max="300" step="10" class="input input-sm w-24" />
             </label>
-            <button type="button" class="btn-primary btn-sm" :disabled="osmLoading" @click="loadOsm">
+            <button
+              type="button"
+              :class="osmLoaded && !osmLoading ? 'btn-secondary btn-sm' : 'btn-primary btn-sm'"
+              :disabled="osmLoading"
+              :title="osmLoaded ? 'Gebäude sind geladen. Erneut klicken lädt rund um die aktuelle Kartenmitte neu.' : undefined"
+              @click="loadOsm"
+            >
               <AppIcon v-if="osmLoading" name="refresh" :size="14" class="animate-spin" />
+              <AppIcon v-else-if="osmLoaded" name="check" :size="14" />
               <AppIcon v-else name="map-pin" :size="14" />
-              {{ osmLoading ? 'Lädt…' : 'Gebäude aus OpenStreetMap laden' }}
+              {{ osmLoading ? 'Lädt…' : osmLoaded ? 'Gebäude geladen – neu laden' : 'Gebäude aus OpenStreetMap laden' }}
             </button>
           </div>
         </div>
@@ -7532,7 +7939,6 @@ function close() {
           </svg>
           <div class="mt-2 flex flex-wrap gap-1.5">
             <button type="button" class="btn-primary btn-xs" @click="applyRoofPartsSuggestion">
-              <AppIcon name="check" :size="12" />
               Übernehmen
             </button>
             <button type="button" class="btn-secondary btn-xs" @click="treatAsSingleRoof">
@@ -8139,7 +8545,6 @@ function close() {
               </p>
             </div>
             <button type="button" class="btn-secondary btn-xs" :disabled="!plannerModuleType" @click="applyModuleToAllSurfaces">
-              <AppIcon name="check" :size="12" />
               Für alle Flächen übernehmen
             </button>
           </div>
@@ -8708,7 +9113,6 @@ function close() {
               :disabled="applyingVariant"
               @click="applyStep1Suggestion"
             >
-              <AppIcon name="check" :size="12" />
               Berechneten Vorschlag übernehmen ({{ nf(Number(step1Result.recommendation?.pv_kwp?.base || 0), 1) }} kWp)
             </button>
           </div>
@@ -9147,10 +9551,39 @@ function close() {
                 </p>
               </div>
             </div>
-            <p v-if="selectedSurfaceStrings.length > 1" class="-mt-1 text-[9.5px] text-faint">
-              Die Farben der Module zeigen, welches Modul zu welchem String gehört (Vorschlag reihenweise – in
-              „Strings auf Anschlüsse verteilen“ änderbar).
-            </p>
+            <div v-if="selectedSurfaceStrings.length > 1" class="flex flex-wrap items-center gap-1.5 rounded-lg border border-line bg-raised/30 px-2 py-1.5">
+              <span class="text-[10.5px] font-semibold text-ink">Klick auf ein Modul gehört zu:</span>
+              <button
+                type="button"
+                class="rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold transition"
+                :class="stringBrush === null ? 'border-accent-500 bg-accent-50 text-accent-800 dark:bg-accent-950/40 dark:text-accent-200' : 'border-line text-muted hover:text-ink'"
+                @click="stringBrush = null"
+              >
+                Automatisch
+              </button>
+              <button
+                v-for="item in selectedSurfaceStrings"
+                :key="`brush-${item.key}`"
+                type="button"
+                class="flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold transition"
+                :class="stringBrush === item.key ? 'border-ink text-ink ring-2 ring-offset-1 ring-offset-card' : 'border-line text-muted hover:text-ink'"
+                :style="stringBrush === item.key ? { '--tw-ring-color': item.color } : undefined"
+                @click="stringBrush = item.key"
+              >
+                <span class="inline-block h-3 w-3 rounded-sm" :style="{ background: item.color }" />
+                String {{ item.index + 1 }}
+              </button>
+              <span class="basis-full text-[9.5px] leading-snug text-faint">
+                <template v-if="stringBrush">
+                  Leeres Feld anklicken = Modul in diesen String setzen · Modul eines anderen Strings anklicken =
+                  umhängen · eigenes Modul anklicken = entfernen.
+                </template>
+                <template v-else>
+                  Die Farben zeigen, welches Modul zu welchem String gehört. Wähle einen String, um Module gezielt
+                  zuzuordnen (z. B. links und rechts vom Kamin).
+                </template>
+              </span>
+            </div>
             <p v-if="!selectedGrid.fits" class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[11px] leading-relaxed text-red-700 dark:border-red-900/50 dark:bg-red-950/25 dark:text-red-300">
               Die Module sind {{ fmt(selectedGrid.gridWidth) }} × {{ fmt(selectedGrid.gridHeight) }} m groß,
               die Fläche bietet {{ fmt(selectedGrid.availableWidth) }} × {{ fmt(selectedGrid.availableHeight) }} m.
@@ -9192,6 +9625,10 @@ function close() {
                 <span class="text-[10.5px] font-semibold text-muted">{{ selectedSurface.kind === 'roof' ? 'Blick senkrecht auf die Dachfläche (oben First, unten Traufe)' : 'Frontansicht der Fläche' }} · Module</span>
                 <div class="flex items-center gap-1.5">
                   <span class="text-[10px] text-faint">{{ selectedSurface.name }}</span>
+                  <label class="flex items-center gap-1 text-[10px] text-muted" title="Gestrichelt: Verschaltung Modul zu Modul, rot + und schwarz − = Anschluss zum Wechselrichter">
+                    <input v-model="showWiring" type="checkbox" />
+                    Verkabelung
+                  </label>
                   <button type="button" class="btn-secondary btn-xs" :disabled="!undoStack.length" title="Letzte Änderung rückgängig (Strg+Z)" @click="undoLast">
                     <AppIcon name="reset" :size="12" />
                     Rückgängig
@@ -9310,6 +9747,14 @@ function close() {
                     >!</text>
                   </g>
                 </g>
+                <g v-for="wire in surfaceWiring" :key="`wire-${wire.index}`" pointer-events="none">
+                  <polyline :points="wire.points" fill="none" stroke="#0f172a" stroke-opacity="0.55" :stroke-width="wire.radius * 0.55" stroke-linejoin="round" />
+                  <polyline :points="wire.points" fill="none" stroke="#ffffff" :stroke-width="wire.radius * 0.28" stroke-dasharray="0.12 0.08" stroke-linejoin="round" />
+                  <circle :cx="wire.plus[0]" :cy="wire.plus[1]" :r="wire.radius" fill="#dc2626" stroke="#ffffff" stroke-width="0.02" />
+                  <text :x="wire.plus[0]" :y="wire.plus[1]" text-anchor="middle" dominant-baseline="central" :font-size="wire.radius * 1.5" font-weight="700" fill="#ffffff">+</text>
+                  <circle :cx="wire.minus[0]" :cy="wire.minus[1]" :r="wire.radius" fill="#111827" stroke="#ffffff" stroke-width="0.02" />
+                  <text :x="wire.minus[0]" :y="wire.minus[1]" text-anchor="middle" dominant-baseline="central" :font-size="wire.radius * 1.5" font-weight="700" fill="#ffffff">−</text>
+                </g>
                 <g
                   v-for="item in surfacePreview.freeModules"
                   :key="`free-${item.id}`"
@@ -9369,7 +9814,7 @@ function close() {
                     :key="`shadow-${item.obstacleId}`"
                     :points="item.points"
                     fill="#334155"
-                    fill-opacity="0.32"
+                    :fill-opacity="shadowPreview?.weak ? 0.12 : 0.32"
                     stroke="#1e293b"
                     stroke-width="0.03"
                     stroke-dasharray="0.12 0.08"
@@ -10054,7 +10499,6 @@ function close() {
           <div class="mt-3 flex flex-wrap justify-end gap-2">
             <button type="button" class="btn-secondary btn-sm" @click="leaveOutPreview = null">Abbrechen</button>
             <button type="button" class="btn-primary btn-sm" @click="confirmLeaveOut">
-              <AppIcon name="check" :size="14" />
               Jetzt weglassen
             </button>
           </div>
@@ -10157,7 +10601,6 @@ function close() {
           <div class="mt-3 flex flex-wrap justify-end gap-2">
             <button type="button" class="btn-secondary btn-sm" @click="cancelStringSplit">Abbrechen</button>
             <button type="button" class="btn-primary btn-sm" @click="confirmStringSplit">
-              <AppIcon name="check" :size="14" />
               Übernehmen
             </button>
           </div>
@@ -10251,7 +10694,6 @@ function close() {
             <button type="button" class="btn-secondary btn-sm" :disabled="applyBusy" @click="applyPreview = null">Abbrechen</button>
             <button type="button" class="btn-primary btn-sm" :disabled="applyBusy || !applyPreview.mppts?.length" @click="confirmApply">
               <AppIcon v-if="applyBusy" name="refresh" :size="14" class="animate-spin" />
-              <AppIcon v-else name="check" :size="14" />
               Jetzt übernehmen
             </button>
           </div>
@@ -10926,7 +11368,6 @@ function close() {
                 <button type="button" class="btn-secondary btn-sm" :disabled="obstaclesBusy" @click="proposals = null">Abbrechen</button>
                 <button type="button" class="btn-primary btn-sm" :disabled="obstaclesBusy || !proposals.obstacles.length" @click="applyProposals">
                   <AppIcon v-if="obstaclesBusy" name="refresh" :size="14" class="animate-spin" />
-                  <AppIcon v-else name="check" :size="14" />
                   Übernehmen
                 </button>
               </div>
@@ -10967,6 +11408,22 @@ function close() {
     <template #footer>
       <div class="flex flex-wrap items-center gap-2">
         <button type="button" class="btn-ghost btn-sm" :disabled="busy" @click="close">Abbrechen</button>
+        <button
+          v-if="!confirmResetPlanner"
+          type="button"
+          class="btn-ghost btn-sm"
+          :disabled="busy"
+          title="Haus, Dach, Module, Nachbarn und Ziel leeren – z. B. für ein anderes Haus"
+          @click="confirmResetPlanner = true"
+        >
+          <AppIcon name="refresh" :size="14" />
+          Neu beginnen
+        </button>
+        <span v-else class="flex flex-wrap items-center gap-1.5 text-[11px] text-ink">
+          Alles im Planer leeren?
+          <button type="button" class="btn-secondary btn-xs" @click="resetPlanner">Ja, leeren</button>
+          <button type="button" class="btn-ghost btn-xs" @click="confirmResetPlanner = false">Nein</button>
+        </span>
         <span v-if="busy" class="text-[11px] font-medium text-accent-700 dark:text-accent-300">{{ busyLabel }}</span>
       </div>
       <div class="flex flex-wrap items-center gap-2">
@@ -10988,7 +11445,6 @@ function close() {
         </button>
         <button type="button" class="btn-primary btn-sm" :disabled="busy" @click="saveAndClose">
           <AppIcon v-if="busy" name="refresh" :size="14" class="animate-spin" />
-          <AppIcon v-else name="check" :size="14" />
           {{ busy ? busyLabel : 'Planer speichern' }}
         </button>
       </div>

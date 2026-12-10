@@ -610,6 +610,29 @@ export function decomposeRoofPolygon(polygon, roof = {}) {
  * Baut aus einem Haus-Grundriss (Geo-Polygon) und Dachform Planer-Flächen.
  * Die Flächen liegen im Haus-Koordinatensystem (Mittelpunkt = 0/0).
  */
+function sortedEdgeLengths(polygon) {
+  const points = (polygon || []).filter((point) => Number.isFinite(Number(point?.[0])))
+  return points
+    .map((point, index) => {
+      const next = points[(index + 1) % points.length]
+      return Math.hypot(Number(next[0]) - Number(point[0]), Number(next[1]) - Number(point[1]))
+    })
+    .sort((a, b) => a - b)
+}
+
+/** Hat sich eine Dachfläche mit derselben ID grundlegend verändert? */
+export function roofSurfaceChanged(previous, azimuth, polygon) {
+  const before = Number(previous?.azimuth)
+  if (azimuth !== null && azimuth !== undefined && Number.isFinite(before) && Number.isFinite(Number(azimuth))) {
+    const diff = Math.abs(((Number(azimuth) - before) % 360 + 540) % 360 - 180)
+    if (diff > 30) return true
+  }
+  const a = sortedEdgeLengths(previous?.polygon_local)
+  const b = sortedEdgeLengths(polygon)
+  if (a.length < 3 || b.length < 3 || a.length !== b.length) return false
+  return a.some((length, index) => Math.abs(length - b[index]) > Math.max(1.5, 0.25 * b[index]))
+}
+
 export function buildRoofSurfaces(polygon, roof = {}, moduleType = null, existing = [], planView = false) {
   let points = (polygon || []).filter((point) => Array.isArray(point) && point.length >= 2)
   if (points.length < 3) {
@@ -786,7 +809,13 @@ export function buildRoofSurfacesLocal(localPoints, roof = {}, moduleType = null
     }
 
     const id = `${idPrefix}${definition.slot}`
-    const previous = existingById.get(id) || {}
+    let previous = existingById.get(id) || {}
+    // Gleiche ID, aber ganz andere Fläche (anderes Haus, andere Ausrichtung):
+    // Raster, Aussparungen, Hindernisse und freie Module passen nicht mehr
+    // und dürfen nicht übernommen werden (07.12.26).
+    if (previous.id && roofSurfaceChanged(previous, role === 'flat' ? null : definition.azimuth, surfacePolygon)) {
+      previous = { module_type_id: previous.module_type_id, mppt_id: previous.mppt_id }
+    }
     if (role === 'flat') {
       // Aufständerung: vom Nutzer gewählte Ausrichtung/Neigung bleiben beim
       // Neuaufbau erhalten. Bei Ost-West folgt die West-Fläche der Ost-Fläche.

@@ -42,6 +42,10 @@ import {
 export const ASSUMED_DC_AC_RATIO = 1.3
 /** Flächen unter diesem Anteil am besten Ertrag bleiben leer (Annahme). */
 export const MIN_YIELD_RATIO = 0.25
+// Bis zu so vielen Flächen-Kombinationen wird vollständig geprüft (sonst DP).
+const EXHAUSTIVE_COMBINATIONS = 20000
+// Ab diesem Ertragsverhältnis gelten Flächen als „ähnlich gut“ (07.12.26).
+export const SIMILAR_YIELD_RATIO = 0.85
 /** Ab diesem Schattenanteil gilt eine Zelle als „starker Kaminschatten“. */
 export const STRONG_SHADOW_FRACTION = 0.5
 /** Grobe Jahresverlust-Annahme für eine stark verschattete Zelle. */
@@ -222,8 +226,13 @@ function strongShadowCells(surface, cells, site) {
 }
 
 function analyzeSurface({ surface, moduleType, site, timeGrid }) {
+  // Ausgeblendete Rasterfelder stammen meist aus einem früher übernommenen
+  // Vorschlag. Würden sie hier zählen, könnte ein neuer Vorschlag nie größer
+  // werden als der alte (07.12.26). Kamin, Dachfenster & Co. sperren ihre
+  // Felder weiterhin über roof_obstacles.
   const prepared = {
     ...surface,
+    excluded_cells: [],
     module_type_id: moduleType?.id || surface?.module_type_id || null,
   }
   const best = bestGridForSurface(prepared, moduleType, {
@@ -305,6 +314,49 @@ function chooseSurfaceCounts({
   strategy = 'yield',
 }) {
   const count = analyzed.length
+  // Bei wenigen Flächen alle Kombinationen prüfen. Die DP unten merkt sich je
+  // Stringanzahl nur eine Variante – passt die nicht an die MPPTs (z. B.
+  // 2 Strings auf einen MPPT mit nur einem Eingang), waren die passenden
+  // Varianten schon verworfen (07.12.26: 18+18 statt 48 Module).
+  const combinations = optionsBySurface.reduce(
+    (product, options) => product * Math.max(1, options.length),
+    1,
+  )
+  if (combinations <= EXHAUSTIVE_COMBINATIONS) {
+    const candidates = []
+    const picks = new Array(count).fill(null)
+    const walk = (index, modules, slots, score) => {
+      if (index === count) {
+        candidates.push({ picks: [...picks], modules, slots, yieldScore: score })
+        return
+      }
+      for (const option of optionsBySurface[index]) {
+        const nextModules = modules + option.modules
+        const nextSlots = slots + option.strings
+        if (nextModules > targetModules || nextSlots > totalSlots) continue
+        picks[index] = option.modules ? option : null
+        walk(
+          index + 1,
+          nextModules,
+          nextSlots,
+          score + (option.modules
+            ? surfaceScore(option.modules, analyzed[index].yieldScore, strategy)
+            : 0),
+        )
+      }
+      picks[index] = null
+    }
+    walk(0, 0, 0, 0)
+    let bestSlots = 0
+    let bestCount = -1
+    for (const candidate of candidates) {
+      if (candidate.modules > bestCount) {
+        bestCount = candidate.modules
+        bestSlots = candidate.slots
+      }
+    }
+    return { candidates, bestSlots }
+  }
   const bestModules = Array.from(
     { length: count + 1 },
     () => new Array(totalSlots + 1).fill(-1),
@@ -578,7 +630,9 @@ export function buildAutoLayout({
   assumedDcAcRatio = ASSUMED_DC_AC_RATIO,
   minYieldRatio = MIN_YIELD_RATIO,
   targetMode = 'target',
-  strategy = 'yield',
+  // 'yield' = beste Fläche zuerst, 'balanced' = aufteilen, 'auto' = aufteilen,
+  // wenn die Flächen ähnlich viel bringen (z. B. Ost/West), sonst 'yield'.
+  strategy: requestedStrategy = 'auto',
 }) {
   const reasons = []
   const missing = []
@@ -679,6 +733,18 @@ export function buildAutoLayout({
       continue
     }
     considered.push(entry)
+  }
+  let strategy = requestedStrategy
+  if (strategy === 'auto') {
+    const yields = considered.map((entry) => entry.yieldScore).filter((value) => value > 0)
+    const ratio = yields.length > 1 ? Math.min(...yields) / Math.max(...yields) : 0
+    strategy = ratio >= SIMILAR_YIELD_RATIO ? 'balanced' : 'yield'
+    if (strategy === 'balanced') {
+      reasons.push(
+        'Die Dachflächen bringen ähnlich viel Ertrag – deshalb teilen wir die Module '
+        + 'auf sie auf (gleichmäßiger über den Tag, alle MPPT-Eingänge genutzt).',
+      )
+    }
   }
 
   const mpptMinimums = mppts.map((mppt) => (

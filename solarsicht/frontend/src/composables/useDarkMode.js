@@ -1,22 +1,67 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watchEffect } from 'vue'
 
-const media = typeof window !== 'undefined'
+// Farbschema: 'auto' folgt dem System, 'light'/'dark' sind fest gewählt.
+// Die Wahl liegt nur im Browser (localStorage); index.html setzt die Klasse
+// schon vor dem ersten Zeichnen, damit nichts hell aufblitzt.
+export const THEME_KEY = 'solarsicht-theme'
+const THEMES = ['auto', 'light', 'dark']
+
+const media = typeof window !== 'undefined' && window.matchMedia
   ? window.matchMedia('(prefers-color-scheme: dark)')
   : null
 
-const dark = ref(Boolean(media?.matches))
+function readTheme() {
+  try {
+    const value = window.localStorage.getItem(THEME_KEY)
+    return THEMES.includes(value) ? value : 'auto'
+  } catch {
+    return 'auto'
+  }
+}
+
+const theme = ref(typeof window !== 'undefined' ? readTheme() : 'auto')
+const systemDark = ref(Boolean(media?.matches))
 
 if (media) {
   const handler = (event) => {
-    dark.value = event.matches
+    systemDark.value = event.matches
   }
   if (media.addEventListener) media.addEventListener('change', handler)
   else media.addListener(handler)
 }
 
+const dark = computed(() => (
+  theme.value === 'dark' || (theme.value === 'auto' && systemDark.value)
+))
+
+if (typeof document !== 'undefined') {
+  watchEffect(() => {
+    document.documentElement.classList.toggle('dark', dark.value)
+  })
+}
+
+export function setTheme(value) {
+  if (!THEMES.includes(value)) return
+  theme.value = value
+  try {
+    window.localStorage.setItem(THEME_KEY, value)
+  } catch {
+    // Ohne Speicher gilt die Wahl nur bis zum Neuladen.
+  }
+}
+
+/** Auto → Hell → Dunkel → Auto */
+export function cycleTheme() {
+  const index = THEMES.indexOf(theme.value)
+  setTheme(THEMES[(index + 1) % THEMES.length])
+}
+
 export function useDarkMode() {
   return {
     isDark: dark,
+    theme,
+    setTheme,
+    cycleTheme,
     chartColors: computed(() => (dark.value
       ? {
           text: '#9fb3a7',

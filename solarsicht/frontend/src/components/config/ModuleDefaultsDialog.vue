@@ -74,8 +74,8 @@ function save() {
 <template>
   <ModalShell
     :open="open"
-    title="Module-Defaults"
-    subtitle="Vorlage für neue MPPTs – bestehende Flächen bleiben unverändert, sofern du es nicht anwendest."
+    title="Modul-Vorgaben"
+    subtitle="Vorlage für neu angelegte MPPTs. Die Werte je MPPT änderst du unter „Wechselrichter & MPPT“."
     size="lg"
     :saving="saving"
     @close="emit('close')"
@@ -148,7 +148,6 @@ function save() {
         <button type="button" class="btn-secondary btn-sm" :disabled="saving" @click="emit('close')">Abbrechen</button>
         <button type="button" class="btn-primary btn-sm" :disabled="saving" @click="save">
           <AppIcon v-if="saving" name="refresh" :size="14" class="animate-spin" />
-          <AppIcon v-else name="check" :size="14" />
           {{ saving ? 'Speichern…' : 'Speichern' }}
         </button>
       </div>

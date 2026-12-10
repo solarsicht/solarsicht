@@ -1413,7 +1413,6 @@ const previewRects = computed(() => sectorSegments(wedge.value.az_from, wedge.va
             <AppIcon name="arrow-right" :size="14" />
           </button>
           <button v-else type="button" class="btn-primary btn-sm" @click="emit('apply')">
-            <AppIcon name="check" :size="14" />
             Übernehmen
           </button>
         </div>

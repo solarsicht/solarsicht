@@ -85,6 +85,14 @@ function save() {
     @close="emit('close')"
   >
     <div class="space-y-4">
+      <div class="flex items-start gap-2 rounded-xl border border-line bg-raised/50 p-3 text-[11.5px] leading-relaxed text-muted">
+        <AppIcon name="info" :size="15" class="mt-0.5 shrink-0" />
+        <span>
+          <b class="text-ink">Fronius, Deye, SMA oder Huawei</b> direkt im Heimnetz auslesen: Das stellst du
+          je Wechselrichter ein – Karte <b class="text-ink">„Wechselrichter &amp; MPPT“</b> → Kasten
+          „Direkt im Heimnetz auslesen“. Dieses Fenster ist nur für Victron (Cerbo GX).
+        </span>
+      </div>
       <div class="flex items-start gap-2 rounded-xl border border-accent-200 bg-accent-50/70 p-3 text-[11.5px] leading-relaxed text-accent-900 dark:border-accent-800/60 dark:bg-accent-900/15 dark:text-accent-100">
         <AppIcon name="info" :size="15" class="mt-0.5 shrink-0" />
         <span>
@@ -171,7 +179,6 @@ function save() {
       <button type="button" class="btn-secondary btn-sm" :disabled="saving" @click="emit('close')">Abbrechen</button>
       <button type="button" class="btn-primary btn-sm" :disabled="saving" @click="save">
         <AppIcon v-if="saving" name="refresh" :size="14" class="animate-spin" />
-        <AppIcon v-else name="check" :size="14" />
         {{ saving ? 'Speichern…' : 'Speichern' }}
       </button>
     </template>

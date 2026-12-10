@@ -249,6 +249,8 @@ function renderFallback() {
   }
 }
 
+let resizeObserver = null
+
 function fitToData(attempt = 0) {
   if (!map) return
   // Inside the opening dialog the container can still be 0 px wide; a
@@ -259,9 +261,20 @@ function fitToData(attempt = 0) {
     setTimeout(() => fitToData(attempt + 1), 150)
     return
   }
-  const target = props.ownPolygon?.length >= 3
+  // Neu geladene Gebäude ohne das bisher markierte Haus (Karte zu einem
+  // anderen Haus geschoben): nicht zum alten Haus zurückspringen. 07.12.26
+  let ownInLoadedArea = true
+  if (props.ownPolygon?.length >= 3 && props.buildings.length) {
+    try {
+      const loaded = L.latLngBounds(props.buildings.flatMap((building) => latLngs(building.polygon)))
+      ownInLoadedArea = loaded.pad(0.2).contains(L.latLngBounds(latLngs(props.ownPolygon)).getCenter())
+    } catch {
+      ownInLoadedArea = true
+    }
+  }
+  const target = props.ownPolygon?.length >= 3 && ownInLoadedArea
     ? latLngs(props.ownPolygon)
-    : props.fallbackPolygon?.length >= 3
+    : props.fallbackPolygon?.length >= 3 && ownInLoadedArea
       ? latLngs(props.fallbackPolygon)
       : props.buildings.length
         ? props.buildings.flatMap((building) => latLngs(building.polygon))
@@ -335,10 +348,23 @@ onMounted(async () => {
     map?.invalidateSize()
     fitToData()
   }, 120)
+  // 08.12.26: Im Dialog bzw. beim Schrittwechsel bekommt der Container seine
+  // endgültige Größe oft erst später. Ohne Nachmessen lädt Leaflet dann nur
+  // die Kacheln für die alte (schmale) Größe – Rest bleibt grau.
+  if (typeof ResizeObserver !== 'undefined') {
+    let pending = 0
+    resizeObserver = new ResizeObserver(() => {
+      cancelAnimationFrame(pending)
+      pending = requestAnimationFrame(() => map?.invalidateSize({ pan: false }))
+    })
+    resizeObserver.observe(mapEl.value)
+  }
   emit('ready')
 })
 
 onBeforeUnmount(() => {
+  resizeObserver?.disconnect()
+  resizeObserver = null
   map?.remove()
   map = null
   tiles = null

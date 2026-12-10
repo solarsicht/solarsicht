@@ -126,7 +126,6 @@ function sinceLabel(hint) {
           class="btn-primary btn-sm"
           @click="emit('reset-snow', hint.mppt_id)"
         >
-          <AppIcon name="check" :size="14" />
           Schnee zurücksetzen
         </button>
       </div>

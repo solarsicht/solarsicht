@@ -46,6 +46,12 @@ export const DEFAULT_STEP_MINUTES = 10
  * Direktanteil ist dort ohnehin verschwindend klein.
  */
 export const MIN_COS_INCIDENCE = 0.02
+// Steht die Sonne weniger als 15° über der Modulebene (Einfallswinkel > 75°),
+// trifft sie die Fläche nur streifend – z. B. ein Westdach am Sommermorgen.
+// Ein Schatten kostet dann praktisch keinen Ertrag. Solche Zeitpunkte zählen
+// nicht als „Schattenstunden“ für die Ampel; der Jahresanteil ist ohnehin
+// nach Direktstrahlung auf der Fläche gewichtet. (08.12.26)
+export const WEAK_COS_INCIDENCE = Math.cos(75 * Math.PI / 180)
 
 const MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
 
@@ -657,7 +663,7 @@ export function computeSurfaceShadowReport({
         monthlyNumerator[moduleIndex * 12 + point.month - 1] += weight * fraction
         if (point.month === 12) {
           decemberNumerator[moduleIndex] += weight * fraction
-          if (fraction > SHADE_EPSILON) decemberHours[moduleIndex] += hoursPerStep
+          if (fraction > SHADE_EPSILON && ndot >= WEAK_COS_INCIDENCE) decemberHours[moduleIndex] += hoursPerStep
         }
         if (fraction > SHADE_EPSILON) {
           const hour = Math.floor(point.minutes / 60) % 24
@@ -833,11 +839,17 @@ export function shadowAt({
       })
     }
   }
+  const directOnPlane = inFront
+    ? directWeight(surface, sunPositionValue.elevation, sunPositionValue.azimuth, basis)
+    : 0
   return {
     elevation: sunPositionValue.elevation,
     azimuth: sunPositionValue.azimuth,
     aboveHorizon,
     inFront,
+    incidenceDeg: Math.acos(Math.max(-1, Math.min(1, ndot))) * 180 / Math.PI,
+    directOnPlane,
+    weak: inFront && ndot < WEAK_COS_INCIDENCE,
     polygons,
   }
 }

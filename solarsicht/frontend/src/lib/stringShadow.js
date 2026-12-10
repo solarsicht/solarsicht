@@ -170,11 +170,41 @@ export function moduleOrder(a, b) {
 }
 
 /**
+ * Blockweise Reihenfolge (08.12.26): erst Spalte, dann Reihe. Aufgeteilt
+ * bekommt so jeder String einen zusammenhängenden Spaltenblock über alle
+ * Reihen – Plus und Minus liegen am selben Ende des Blocks (oben hin, unten
+ * zurück) statt an gegenüberliegenden Dachenden. Spart die lange Rückleitung.
+ */
+export function moduleBlockOrder(a, b) {
+  if (a.kind !== b.kind) return a.kind === 'cell' ? -1 : 1
+  if (a.kind === 'cell') {
+    return (Number(a.col) - Number(b.col)) || (Number(a.row) - Number(b.row))
+  }
+  return (Number(a.x) - Number(b.x)) || (Number(b.y) - Number(a.y))
+}
+
+/**
+ * Verkabelungsreihenfolge innerhalb eines Strings: Reihe für Reihe, jede
+ * zweite Reihe rückwärts (Schlange). Bei zwei Reihen: oben hin, unten zurück.
+ */
+export function stringWiringOrder(modules) {
+  const cells = (modules || []).filter((module) => module?.kind === 'cell')
+  const free = (modules || []).filter((module) => module?.kind !== 'cell')
+  const rows = [...new Set(cells.map((module) => Number(module.row)))].sort((a, b) => a - b)
+  const ordered = []
+  rows.forEach((row, index) => {
+    const inRow = cells.filter((module) => Number(module.row) === row)
+      .sort((a, b) => Number(a.col) - Number(b.col))
+    ordered.push(...(index % 2 ? inRow.reverse() : inRow))
+  })
+  return [...ordered, ...free.sort(moduleOrder)]
+}
+
+/**
  * Teilt die Modulschatten einer Fläche auf die geplanten Strings auf.
  *
- * Ohne gespeicherte Zuordnung geschieht das proportional in Rasterreihenfolge
- * (Zelle ``row``/``col``, danach freie Module von oben nach unten) – das ist
- * die bisherige Planungsnäherung.
+ * Ohne gespeicherte Zuordnung geschieht das proportional in blockweiser
+ * Reihenfolge (Spaltenblöcke über alle Reihen, siehe ``moduleBlockOrder``).
  *
  * Enthält ein String eine ``moduleKeys``-Liste (z. B. aus der gespeicherten
  * Modul→String-Zuordnung), werden diese Module bevorzugt genau diesem String
@@ -235,6 +265,7 @@ export function splitModulesByStrings(modules, strings, stringModules = null) {
     return chunks
   }
 
+  const blockList = [...list].sort(moduleBlockOrder)
   let previous = 0
   return defs.map((item, index) => {
     const isLast = index === defs.length - 1
@@ -250,7 +281,7 @@ export function splitModulesByStrings(modules, strings, stringModules = null) {
         : Math.round(((index + 1) / defs.length) * total)
       end = Math.max(previous, Math.min(total, end))
     }
-    const chunk = list.slice(previous, end)
+    const chunk = blockList.slice(previous, end)
     previous = end
     return chunk
   })

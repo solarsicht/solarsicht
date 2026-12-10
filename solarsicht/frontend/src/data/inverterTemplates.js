@@ -447,15 +447,15 @@ export const INVERTER_TEMPLATES = [
         "max_short_circuit_current_a": 39
       },
       {
-        "input_count": 1,
-        "max_input_current_a": 20,
-        "max_short_circuit_current_a": 30
+        "input_count": 2,
+        "max_input_current_a": 26,
+        "max_short_circuit_current_a": 39
       }
     ],
-    "source_note": "Deye datasheet SUN-(5-25)K-SG01HP3-EU-AM2, 2026-07-06 (Modellspalte SUN-20K-SG01HP3-EU-AM2; MPPT1 2 Strings, MPPT2 1 String) | Akku: Hybrid (Hochvolt), Notstrom/Ersatzstrom: ja laut Datenblatt.",
+    "source_note": "Deye datasheet SUN-(5-25)K-SG01HP3-EU-AM2, 2026-07-06 (Modellspalte SUN-20K-SG01HP3-EU-AM2; MPPT1 und MPPT2 je 2 Strings) | Akku: Hybrid (Hochvolt), Notstrom/Ersatzstrom: ja laut Datenblatt. | Korrigiert 10.12.2026 nach Datenblatt-Gegenprüfung (verify-2026-12-09): MPPT2 2 Strings, 26 A / Isc 39 A",
     "source_url": "https://deye.com/wp-content/uploads/2026/07/%E3%80%90b%E3%80%91datasheet_sun-5-25k-sg01hp3-eu-am2_20260706_en.pdf",
     "verification": "datasheet",
-    "source_title": "Deye datasheet SUN-(5-25)K-SG01HP3-EU-AM2, 2026-07-06 (Modellspalte SUN-20K-SG01HP3-EU-AM2; MPPT1 2 Strings, MPPT2 1 String)",
+    "source_title": "Deye datasheet SUN-(5-25)K-SG01HP3-EU-AM2, 2026-07-06 (Modellspalte SUN-20K-SG01HP3-EU-AM2; MPPT1 und MPPT2 je 2 Strings)",
     "retrieved": "2026-11-28"
   },
   {
@@ -691,21 +691,21 @@ export const INVERTER_TEMPLATES = [
     "mppts": [
       {
         "input_count": 2,
-        "max_input_current_a": 16,
-        "max_short_circuit_current_a": 20
+        "max_input_current_a": 32,
+        "max_short_circuit_current_a": 40
       },
       {
         "input_count": 2,
-        "max_input_current_a": 16,
-        "max_short_circuit_current_a": 20
+        "max_input_current_a": 32,
+        "max_short_circuit_current_a": 40
       },
       {
         "input_count": 2,
-        "max_input_current_a": 16,
-        "max_short_circuit_current_a": 20
+        "max_input_current_a": 32,
+        "max_short_circuit_current_a": 40
       }
     ],
-    "source_note": "Fox ESS H3 PRO Datasheet, Version 2.0, 2025/12/28 (IT), Spalte H3-Pro-15.0; Stromwerte 16+16 A bzw. 20+20 A je MPPT sind pro String-Eingang, nicht aufsummiert | Akku: Hybrid (Hochvolt), Notstrom/Ersatzstrom: ja laut Datenblatt.",
+    "source_note": "Fox ESS H3 PRO Datasheet, Version 2.0, 2025/12/28 (IT), Spalte H3-Pro-15.0; Stromwerte 16+16 A bzw. 20+20 A je MPPT sind pro String-Eingang, nicht aufsummiert | Akku: Hybrid (Hochvolt), Notstrom/Ersatzstrom: ja laut Datenblatt. | Korrigiert 10.12.2026 nach Datenblatt-Gegenprüfung (verify-2026-12-09): Ströme je MPPT 32 A / Isc 40 A (16/20 A gelten je String-Eingang)",
     "source_url": "https://it.fox-ess.com/Public/Uploads/uploadfile/files/20260425/ITAH3ProDatasheetV2.020251228.pdf",
     "verification": "datasheet",
     "source_title": "Fox ESS H3 PRO Datasheet, Version 2.0, 2025/12/28 (IT), Spalte H3-Pro-15.0; Stromwerte 16+16 A bzw. 20+20 A je MPPT sind pro String-Eingang, nicht aufsummiert",
@@ -727,21 +727,21 @@ export const INVERTER_TEMPLATES = [
     "mppts": [
       {
         "input_count": 2,
-        "max_input_current_a": 16,
-        "max_short_circuit_current_a": 20
+        "max_input_current_a": 32,
+        "max_short_circuit_current_a": 40
       },
       {
         "input_count": 2,
-        "max_input_current_a": 16,
-        "max_short_circuit_current_a": 20
+        "max_input_current_a": 32,
+        "max_short_circuit_current_a": 40
       },
       {
         "input_count": 2,
-        "max_input_current_a": 16,
-        "max_short_circuit_current_a": 20
+        "max_input_current_a": 32,
+        "max_short_circuit_current_a": 40
       }
     ],
-    "source_note": "Fox ESS H3 PRO Datasheet, Version 2.0, 2025/12/28 (IT), Spalte H3-Pro-20.0; Stromwerte 16+16 A bzw. 20+20 A je MPPT sind pro String-Eingang, nicht aufsummiert | Akku: Hybrid (Hochvolt), Notstrom/Ersatzstrom: ja laut Datenblatt.",
+    "source_note": "Fox ESS H3 PRO Datasheet, Version 2.0, 2025/12/28 (IT), Spalte H3-Pro-20.0; Stromwerte 16+16 A bzw. 20+20 A je MPPT sind pro String-Eingang, nicht aufsummiert | Akku: Hybrid (Hochvolt), Notstrom/Ersatzstrom: ja laut Datenblatt. | Korrigiert 10.12.2026 nach Datenblatt-Gegenprüfung (verify-2026-12-09): Ströme je MPPT 32 A / Isc 40 A (16/20 A gelten je String-Eingang)",
     "source_url": "https://it.fox-ess.com/Public/Uploads/uploadfile/files/20260425/ITAH3ProDatasheetV2.020251228.pdf",
     "verification": "datasheet",
     "source_title": "Fox ESS H3 PRO Datasheet, Version 2.0, 2025/12/28 (IT), Spalte H3-Pro-20.0; Stromwerte 16+16 A bzw. 20+20 A je MPPT sind pro String-Eingang, nicht aufsummiert",
@@ -940,7 +940,7 @@ export const INVERTER_TEMPLATES = [
     "battery": "hybrid",
     "battery_voltage": "high",
     "backup": true,
-    "max_pv_power_kw": 10.3,
+    "max_pv_power_kw": 15,
     "max_dc_voltage_v": 1000,
     "mppt_min_v": 278,
     "mppt_max_v": 800,
@@ -958,7 +958,7 @@ export const INVERTER_TEMPLATES = [
         "max_short_circuit_current_a": 20
       }
     ],
-    "source_note": "Fronius Symo GEN24 Plus, Technische Daten (Herstellerseite), abgerufen 2026-11-27 | Akku: Hybrid (Hochvolt), Notstrom/Ersatzstrom: ja laut Datenblatt.",
+    "source_note": "Fronius Symo GEN24 Plus, Technische Daten (Herstellerseite), abgerufen 2026-11-27 | Akku: Hybrid (Hochvolt), Notstrom/Ersatzstrom: ja laut Datenblatt. | Korrigiert 10.12.2026 nach Datenblatt-Gegenprüfung (verify-2026-12-09): max. PV-Generatorleistung 15 kWp (statt nutzbarer DC-Leistung)",
     "source_url": "https://www.fronius.com/de/help-center/solar-energie/products/solarwechselrichter/gen24/symo-gen24-plus/fronius-symo-gen24-10-0-plus",
     "verification": "datasheet",
     "source_title": "Fronius Symo GEN24 Plus, Technische Daten (Herstellerseite), abgerufen 2026-11-27",
@@ -971,7 +971,7 @@ export const INVERTER_TEMPLATES = [
     "battery": "hybrid",
     "battery_voltage": "high",
     "backup": true,
-    "max_pv_power_kw": 6.22,
+    "max_pv_power_kw": 9,
     "max_dc_voltage_v": 1000,
     "mppt_min_v": 174,
     "mppt_max_v": 800,
@@ -989,7 +989,7 @@ export const INVERTER_TEMPLATES = [
         "max_short_circuit_current_a": 20
       }
     ],
-    "source_note": "Fronius Symo GEN24 Plus, Technische Daten (Herstellerseite), abgerufen 2026-11-27 | Akku: Hybrid (Hochvolt), Notstrom/Ersatzstrom: ja laut Datenblatt.",
+    "source_note": "Fronius Symo GEN24 Plus, Technische Daten (Herstellerseite), abgerufen 2026-11-27 | Akku: Hybrid (Hochvolt), Notstrom/Ersatzstrom: ja laut Datenblatt. | Korrigiert 10.12.2026 nach Datenblatt-Gegenprüfung (verify-2026-12-09): max. PV-Generatorleistung 9 kWp (statt nutzbarer DC-Leistung)",
     "source_url": "https://www.fronius.com/de/help-center/solar-energie/products/solarwechselrichter/gen24/symo-gen24-plus/fronius-symo-gen24-6-0-plus",
     "verification": "datasheet",
     "source_title": "Fronius Symo GEN24 Plus, Technische Daten (Herstellerseite), abgerufen 2026-11-27",
@@ -1002,7 +1002,7 @@ export const INVERTER_TEMPLATES = [
     "battery": "hybrid",
     "battery_voltage": "high",
     "backup": true,
-    "max_pv_power_kw": 8.26,
+    "max_pv_power_kw": 12,
     "max_dc_voltage_v": 1000,
     "mppt_min_v": 224,
     "mppt_max_v": 800,
@@ -1020,7 +1020,7 @@ export const INVERTER_TEMPLATES = [
         "max_short_circuit_current_a": 20
       }
     ],
-    "source_note": "Fronius Symo GEN24 Plus, Technische Daten (Herstellerseite), abgerufen 2026-11-27 | Akku: Hybrid (Hochvolt), Notstrom/Ersatzstrom: ja laut Datenblatt.",
+    "source_note": "Fronius Symo GEN24 Plus, Technische Daten (Herstellerseite), abgerufen 2026-11-27 | Akku: Hybrid (Hochvolt), Notstrom/Ersatzstrom: ja laut Datenblatt. | Korrigiert 10.12.2026 nach Datenblatt-Gegenprüfung (verify-2026-12-09): max. PV-Generatorleistung 12 kWp (statt nutzbarer DC-Leistung)",
     "source_url": "https://www.fronius.com/de/help-center/solar-energie/products/solarwechselrichter/gen24/symo-gen24-plus/fronius-symo-gen24-8-0-plus",
     "verification": "datasheet",
     "source_title": "Fronius Symo GEN24 Plus, Technische Daten (Herstellerseite), abgerufen 2026-11-27",
@@ -1387,7 +1387,7 @@ export const INVERTER_TEMPLATES = [
     "ac_power_kw": 5,
     "mppts": [
       {
-        "input_count": 1,
+        "input_count": 2,
         "max_input_current_a": 13.5,
         "max_short_circuit_current_a": 16.9
       },
@@ -1397,7 +1397,7 @@ export const INVERTER_TEMPLATES = [
         "max_short_circuit_current_a": 16.9
       }
     ],
-    "source_note": "Growatt MIN 2500~6000TL-XH datasheet (ES), 2022-11-23 | Akku: nachrüstbar (Hochvolt, ARK XH), Notstrom: nein (kein Backup-Ausgang) laut Datenblatt.",
+    "source_note": "Growatt MIN 2500~6000TL-XH datasheet (ES), 2022-11-23 | Akku: nachrüstbar (Hochvolt, ARK XH), Notstrom: nein (kein Backup-Ausgang) laut Datenblatt. | Korrigiert 10.12.2026 nach Datenblatt-Gegenprüfung (verify-2026-12-09): MPPT1 2 String-Anschlüsse; Notstrom nur mit externer Back-up-Box (ASB), daher backup=false belassen",
     "source_url": "https://es.growatt.com/upload/file/20221123/7d22523b1dc5e6d92dbbfb4225138edd.pdf",
     "verification": "datasheet",
     "source_title": "Growatt MIN 2500~6000TL-XH datasheet (ES), 2022-11-23",
@@ -1418,7 +1418,7 @@ export const INVERTER_TEMPLATES = [
     "ac_power_kw": 6,
     "mppts": [
       {
-        "input_count": 1,
+        "input_count": 2,
         "max_input_current_a": 13.5,
         "max_short_circuit_current_a": 16.9
       },
@@ -1428,7 +1428,7 @@ export const INVERTER_TEMPLATES = [
         "max_short_circuit_current_a": 16.9
       }
     ],
-    "source_note": "Growatt MIN 2500~6000TL-XH datasheet (ES), 2022-11-23 | Akku: nachrüstbar (Hochvolt, ARK XH), Notstrom: nein (kein Backup-Ausgang) laut Datenblatt.",
+    "source_note": "Growatt MIN 2500~6000TL-XH datasheet (ES), 2022-11-23 | Akku: nachrüstbar (Hochvolt, ARK XH), Notstrom: nein (kein Backup-Ausgang) laut Datenblatt. | Korrigiert 10.12.2026 nach Datenblatt-Gegenprüfung (verify-2026-12-09): MPPT1 2 String-Anschlüsse; Notstrom nur mit externer Back-up-Box (ASB), daher backup=false belassen",
     "source_url": "https://es.growatt.com/upload/file/20221123/7d22523b1dc5e6d92dbbfb4225138edd.pdf",
     "verification": "datasheet",
     "source_title": "Growatt MIN 2500~6000TL-XH datasheet (ES), 2022-11-23",
@@ -2030,7 +2030,7 @@ export const INVERTER_TEMPLATES = [
     "battery": "none",
     "battery_voltage": null,
     "backup": false,
-    "max_pv_power_kw": 15.33,
+    "max_pv_power_kw": 27,
     "max_dc_voltage_v": 1000,
     "mppt_min_v": 240,
     "mppt_max_v": 800,
@@ -2048,7 +2048,7 @@ export const INVERTER_TEMPLATES = [
         "max_short_circuit_current_a": 43
       }
     ],
-    "source_note": "SMA Sunny Tripower 15000TL/20000TL/25000TL Betriebsanleitung, Kapitel Technische Daten (DC-Eingang), manuals.sma.de, abgerufen 2026-11-28; Spalte STP 15000TL-30 | Akku: keiner (reiner String-Wechselrichter) laut Datenblatt.",
+    "source_note": "SMA Sunny Tripower 15000TL/20000TL/25000TL Betriebsanleitung, Kapitel Technische Daten (DC-Eingang), manuals.sma.de, abgerufen 2026-11-28; Spalte STP 15000TL-30 | Akku: keiner (reiner String-Wechselrichter) laut Datenblatt. | Korrigiert 10.12.2026 nach Datenblatt-Gegenprüfung (verify-2026-12-09): max. Generatorleistung 27 kWp (statt Bemessungsleistung DC)",
     "source_url": "https://manuals.sma.de/STPTL-30/de-DE/43470603.html",
     "verification": "datasheet",
     "source_title": "SMA Sunny Tripower 15000TL/20000TL/25000TL Betriebsanleitung, Kapitel Technische Daten (DC-Eingang), manuals.sma.de, abgerufen 2026-11-28; Spalte STP 15000TL-30",
@@ -2061,7 +2061,7 @@ export const INVERTER_TEMPLATES = [
     "battery": "none",
     "battery_voltage": null,
     "backup": false,
-    "max_pv_power_kw": 20.44,
+    "max_pv_power_kw": 36,
     "max_dc_voltage_v": 1000,
     "mppt_min_v": 320,
     "mppt_max_v": 800,
@@ -2079,7 +2079,7 @@ export const INVERTER_TEMPLATES = [
         "max_short_circuit_current_a": 43
       }
     ],
-    "source_note": "SMA Sunny Tripower 15000TL/20000TL/25000TL Betriebsanleitung, Kapitel Technische Daten (DC-Eingang), manuals.sma.de, abgerufen 2026-11-28; Spalte STP 20000TL-30 | Akku: keiner (reiner String-Wechselrichter) laut Datenblatt.",
+    "source_note": "SMA Sunny Tripower 15000TL/20000TL/25000TL Betriebsanleitung, Kapitel Technische Daten (DC-Eingang), manuals.sma.de, abgerufen 2026-11-28; Spalte STP 20000TL-30 | Akku: keiner (reiner String-Wechselrichter) laut Datenblatt. | Korrigiert 10.12.2026 nach Datenblatt-Gegenprüfung (verify-2026-12-09): max. Generatorleistung 36 kWp (statt Bemessungsleistung DC)",
     "source_url": "https://manuals.sma.de/STPTL-30/de-DE/43470603.html",
     "verification": "datasheet",
     "source_title": "SMA Sunny Tripower 15000TL/20000TL/25000TL Betriebsanleitung, Kapitel Technische Daten (DC-Eingang), manuals.sma.de, abgerufen 2026-11-28; Spalte STP 20000TL-30",

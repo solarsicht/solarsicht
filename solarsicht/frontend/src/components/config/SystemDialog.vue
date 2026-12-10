@@ -43,6 +43,7 @@ import {
   suggestLayout,
 } from '@/lib/stringCheck'
 import { api } from '@/lib/api'
+import { LOCAL_SOURCE_DEFAULT_UNIT, LOCAL_SOURCE_KINDS, LOCAL_SOURCE_PV_INPUTS, normalizeLocalSource, normalizeLocalPvInputs } from '@/lib/site'
 import {
   parseVictronRefKey,
   victronDeviceOptions,
@@ -246,6 +247,55 @@ async function loadVictronDevices() {
   }
 }
 
+const localTest = ref({})
+function setLocalKind(inv, kind) {
+  if (!kind) { inv.local_source = null; return }
+  const previousKind = inv.local_source?.kind
+  inv.local_source = normalizeLocalSource({ ...(inv.local_source || {}), kind, host: inv.local_source?.host || '' })
+  if (previousKind !== kind) {
+    inv.local_source.modbus_slave = LOCAL_SOURCE_DEFAULT_UNIT[kind] ?? 1
+    inv.local_source.port = null
+  }
+  const inputs = LOCAL_SOURCE_PV_INPUTS[kind] || 0
+  if (inputs) {
+    inv.mppts.forEach((mppt, index) => {
+      if (!mppt.local_pv_inputs?.length && index < inputs) mppt.local_pv_inputs = [index + 1]
+    })
+  }
+}
+function toggleLocalInput(mppt, n, on) {
+  const set = new Set(mppt.local_pv_inputs || [])
+  if (on) set.add(n); else set.delete(n)
+  mppt.local_pv_inputs = normalizeLocalPvInputs([...set])
+}
+const localSearch = ref({})
+async function searchSolarman(inv) {
+  localSearch.value = { ...localSearch.value, [inv.id]: { busy: true } }
+  try {
+    const hint = typeof window !== 'undefined' ? window.location.hostname : ''
+    const result = await api.get(`sources/local/discover?hint=${encodeURIComponent(hint)}`, { timeout: 20000 })
+    const sticks = Array.isArray(result?.sticks) ? result.sticks : []
+    localSearch.value = { ...localSearch.value, [inv.id]: { sticks, done: true } }
+    if (sticks.length === 1 && !inv.local_source.host) useStick(inv, sticks[0])
+  } catch (error) {
+    localSearch.value = { ...localSearch.value, [inv.id]: { error: error?.message || 'Suche fehlgeschlagen.' } }
+  }
+}
+function useStick(inv, stick) {
+  inv.local_source = normalizeLocalSource({ ...inv.local_source, host: stick.ip, logger_serial: stick.serial })
+  localTest.value = { ...localTest.value, [inv.id]: null }
+}
+async function testLocalSource(inv) {
+  const source = normalizeLocalSource(inv.local_source)
+  if (!source?.host) return
+  localTest.value = { ...localTest.value, [inv.id]: { busy: true } }
+  try {
+    const result = await api.post('sources/local/test', source, { timeout: 20000 })
+    localTest.value = { ...localTest.value, [inv.id]: result.ok ? { values: result.values } : { error: result.error || 'Keine Antwort.' } }
+  } catch (error) {
+    localTest.value = { ...localTest.value, [inv.id]: { error: error?.message || 'Test fehlgeschlagen.' } }
+  }
+}
 function setInverterVictron(inv, event) {
   inv.victron_ref = parseVictronRefKey(event.target.value)
 }
@@ -547,6 +597,7 @@ watch(
     const searches = {}
     inverters.value.forEach((inv, index) => {
       inv.victron_ref = normalizeVictronRef(inv.victron_ref)
+      inv.local_source = normalizeLocalSource(inv.local_source)
       for (const key of [
         'max_dc_voltage_v',
         'mppt_min_v',
@@ -564,6 +615,7 @@ watch(
       invOpen[inv.id] = inverters.value.length <= 3 || index === 0
       inv.mppts.forEach((mppt) => {
         mppt.victron_ref = normalizeVictronRef(mppt.victron_ref)
+        mppt.local_pv_inputs = normalizeLocalPvInputs(mppt.local_pv_inputs)
         mppt.inputs = normalizeStringInputs(mppt)
         mppt.input_count = mppt.input_count === null || mppt.input_count === undefined
           ? null
@@ -867,6 +919,77 @@ watch(
                 <span class="label">HA-Entität Leistung</span>
                 <input v-model="inv.ha_power_entity" type="text" class="input font-mono text-[12px]" placeholder="sensor.…" />
               </label>
+              <div class="sm:col-span-2 lg:col-span-4 rounded-xl border border-line bg-raised/30 p-3">
+                <div class="flex flex-wrap items-end gap-2">
+                  <label class="block min-w-[14rem] flex-1">
+                    <span class="label">Direkt im Heimnetz auslesen (ohne Home Assistant)</span>
+                    <select class="select" :value="inv.local_source?.kind || ''" @change="setLocalKind(inv, $event.target.value)">
+                      <option value="">Aus</option>
+                      <option v-for="kind in LOCAL_SOURCE_KINDS" :key="kind.value" :value="kind.value">{{ kind.label }}</option>
+                    </select>
+                  </label>
+                  <template v-if="inv.local_source">
+                    <label class="block w-40">
+                      <span class="label">IP-Adresse</span>
+                      <input v-model.trim="inv.local_source.host" type="text" class="input font-mono text-[12px]" placeholder="IP-Adresse, z. B. 192.168.x.x" />
+                    </label>
+                    <template v-if="['sma_modbus', 'huawei_modbus'].includes(inv.local_source.kind)">
+                      <label class="block w-24">
+                        <span class="label">Port</span>
+                        <input v-model.number="inv.local_source.port" type="number" min="1" max="65535" class="input font-mono text-[12px]" placeholder="502" />
+                      </label>
+                      <label class="block w-24">
+                        <span class="label">Unit-ID</span>
+                        <input v-model.number="inv.local_source.modbus_slave" type="number" min="0" max="247" class="input font-mono text-[12px]" />
+                      </label>
+                    </template>
+                    <label v-if="inv.local_source.kind === 'deye_solarman'" class="block w-40">
+                      <span class="label">Seriennr. Stick</span>
+                      <input v-model.number="inv.local_source.logger_serial" type="number" min="1" class="input font-mono text-[12px]" placeholder="27xxxxxxxx" />
+                    </label>
+                    <button
+                      v-if="inv.local_source.kind === 'deye_solarman'"
+                      type="button"
+                      class="btn-secondary btn-sm"
+                      :disabled="localSearch[inv.id]?.busy"
+                      @click="searchSolarman(inv)"
+                    >
+                      {{ localSearch[inv.id]?.busy ? 'Suche …' : 'Im Netz suchen' }}
+                    </button>
+                    <button type="button" class="btn-secondary btn-sm" :disabled="localTest[inv.id]?.busy || !inv.local_source.host" @click="testLocalSource(inv)">
+                      {{ localTest[inv.id]?.busy ? 'Lese …' : 'Verbindung testen' }}
+                    </button>
+                  </template>
+                </div>
+                <p v-if="inv.local_source" class="help mt-1">
+                  Nur lesend, einmal pro Minute. Liefert Ist-Leistung und Tagesertrag für den Prognose-Vergleich.
+                  <template v-if="inv.local_source.kind === 'deye_solarman'">Seriennummer steht auf dem WLAN-Stick (meist 10 Ziffern, beginnt oft mit 27, 23 oder 40). Die Zuordnung der PV-Eingänge stellst Du je MPPT ein.</template>
+                  <template v-else-if="inv.local_source.kind === 'sma_modbus'">SMA: Modbus muss am Gerät eingeschaltet sein (Webinterface bzw. Sunny Portal → Geräteparameter → „Modbus TCP-Server“). Port 502, Unit-ID 3. Liefert DC-Eingang A und B, Tagesertrag und – mit Energy Meter – Bezug/Einspeisung.</template>
+                  <template v-else-if="inv.local_source.kind === 'huawei_modbus'">Huawei: über den SDongle Port 502 mit Unit-ID 1, direkt am WLAN des Wechselrichters Port 6607 mit Unit-ID 0. „Modbus TCP“ muss in der FusionSolar-App (Inbetriebnahme → Kommunikation) freigegeben sein. Liefert die PV-Strings einzeln, Tagesertrag, Akku und Zähler.</template>
+                  <template v-else>Bei Fronius genügt die IP-Adresse des Wechselrichters (Solar API ist ab Werk eingeschaltet; bei Gen24 ggf. unter „Kommunikation“ aktivieren).</template>
+                </p>
+                <div v-if="localSearch[inv.id]?.sticks?.length" class="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span class="text-muted">Gefunden – zum Übernehmen anklicken:</span>
+                  <button
+                    v-for="stick in localSearch[inv.id].sticks"
+                    :key="stick.serial"
+                    type="button"
+                    class="chip font-mono"
+                    :class="inv.local_source.logger_serial === stick.serial ? '!border-emerald-500 !text-emerald-700 dark:!text-emerald-300' : ''"
+                    @click="useStick(inv, stick)"
+                  >
+                    {{ stick.ip }} · {{ stick.serial }}
+                  </button>
+                </div>
+                <p v-else-if="localSearch[inv.id]?.done" class="mt-1 text-[11px] text-amber-700 dark:text-amber-300">
+                  Kein Solarman-Stick gefunden. Ist der Stick im selben WLAN? Sonst IP (Router-Liste) und Seriennummer (Aufkleber am Stick) von Hand eintragen.
+                </p>
+                <p v-if="localSearch[inv.id]?.error" class="mt-1 text-[11px] font-semibold text-red-600 dark:text-red-400">{{ localSearch[inv.id].error }}</p>
+                <p v-if="localTest[inv.id]?.error" class="mt-1 text-[11px] font-semibold text-red-600 dark:text-red-400">{{ localTest[inv.id].error }}</p>
+                <p v-else-if="localTest[inv.id]?.values" class="mt-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                  Verbunden: PV {{ nf((localTest[inv.id].values.pv_power_w || 0) / 1000, 2) }} kW<template v-if="localTest[inv.id].values.today_kwh !== null"> · heute {{ nf(localTest[inv.id].values.today_kwh, 1) }} kWh</template><template v-if="localTest[inv.id].values.battery_soc_pct !== null"> · Akku {{ nf(localTest[inv.id].values.battery_soc_pct, 0) }} %</template><template v-if="localTest[inv.id].values.pv_inputs_w?.length"> · Eingänge {{ localTest[inv.id].values.pv_inputs_w.map((w) => nf(w / 1000, 2)).join(' / ') }} kW</template>
+                </p>
+              </div>
               <label class="block sm:col-span-2 lg:col-span-4">
                 <span class="label">Victron-Gerät (Tagesertrag &amp; Leistung)</span>
                 <select
@@ -1294,6 +1417,15 @@ watch(
                     <span class="label">HA-Entität Leistung (MPPT)</span>
                     <input v-model="mppt.ha_power_entity" type="text" class="input font-mono text-[12px]" placeholder="sensor.…" />
                   </label>
+                  <div v-if="LOCAL_SOURCE_PV_INPUTS[inv.local_source?.kind]" class="block sm:col-span-2 lg:col-span-4">
+                    <span class="label">PV-Eingänge des Wechselrichters für diesen MPPT</span>
+                    <div class="flex flex-wrap gap-3 text-[12px]">
+                      <label v-for="n in LOCAL_SOURCE_PV_INPUTS[inv.local_source.kind]" :key="`pvin-${mppt.id}-${n}`" class="inline-flex items-center gap-1">
+                        <input type="checkbox" :checked="(mppt.local_pv_inputs || []).includes(n)" @change="toggleLocalInput(mppt, n, $event.target.checked)" />
+                        PV{{ n }}
+                      </label>
+                    </div>
+                  </div>
                   <label class="block sm:col-span-2 lg:col-span-4">
                     <span class="label">Victron-Gerät/Tracker</span>
                     <select
@@ -1363,7 +1495,6 @@ watch(
         <button type="button" class="btn-secondary btn-sm" :disabled="saving" @click="emit('close')">Abbrechen</button>
         <button type="button" class="btn-primary btn-sm" :disabled="saving || errors.length > 0" @click="save">
           <AppIcon v-if="saving" name="refresh" :size="14" class="animate-spin" />
-          <AppIcon v-else name="check" :size="14" />
           {{ saving ? 'Speichern…' : 'Speichern' }}
         </button>
       </div>

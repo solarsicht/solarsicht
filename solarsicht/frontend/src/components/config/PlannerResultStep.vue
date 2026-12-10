@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import AppIcon from '@/components/AppIcon.vue'
 import BaseChart from '@/components/BaseChart.vue'
 import {
@@ -49,6 +49,9 @@ const existingGridApproval = computed(() => existingPv.value?.grid_approval || n
 const gridRegistration = computed(() => props.result?.grid_registration || null)
 const planningChecklist = computed(() => props.result?.checklist || [])
 const curtailment = computed(() => props.result?.curtailment || null)
+// Inselanlage: „Netzbezug“ ist dort Ersatzstrom (Generator), Einspeisung gibt es nicht.
+const offGrid = computed(() => Boolean(props.result?.off_grid))
+const importLabel = computed(() => (offGrid.value ? 'Ersatzstrom' : 'Netzbezug'))
 const pvOnly = computed(() => economics.value?.pv_only || null)
 const totalPackage = computed(() => economics.value?.total_package || null)
 const hotWater = computed(() => props.result?.hot_water || null)
@@ -164,8 +167,8 @@ const monthlyOption = computed(() => {
     series: [
       { name: 'PV', type: 'bar', data: monthly.map((item) => item.pv_kwh) },
       { name: 'Last', type: 'bar', data: monthly.map((item) => item.load_kwh) },
-      { name: 'Netzbezug', type: 'line', data: monthly.map((item) => item.import_kwh) },
-      { name: 'Einspeisung', type: 'line', data: monthly.map((item) => item.export_kwh) },
+      { name: importLabel.value, type: 'line', data: monthly.map((item) => item.import_kwh) },
+      ...(offGrid.value ? [] : [{ name: 'Einspeisung', type: 'line', data: monthly.map((item) => item.export_kwh) }]),
       ...(hotWaterActive.value ? [
         ...(solarActive.value ? [
           {
@@ -293,8 +296,22 @@ function pathwayBadge(item) {
   return item?.is_recommended ? 'Empfehlung für dein Ziel' : ''
 }
 
+// Haken nur bei der Variante, die hier angeklickt UND als Ziel gespeichert
+// wurde (Ziel-kWp passt). Neue Berechnung = wieder ohne Haken.
+const appliedKey = ref('')
+// Nach dem Übernehmen ersetzt der Planer das Ergebnis-Objekt (gleiche Zahlen) –
+// nur eine echte Neuberechnung setzt den Haken zurück.
+watch(
+  () => [props.result?.compute_ms, ...(props.result?.variants || []).map((v) => [v.key, v.pv_kwp, v.battery_kwh, v.npv_eur].join(':'))].join('|'),
+  () => { appliedKey.value = '' },
+)
+function variantApplied(item) {
+  return Boolean(item) && appliedKey.value === item.key
+    && Math.abs(Number(item.pv_kwp || 0) - Number(props.targetKwp || 0)) < 0.05
+}
 function applyVariant(item) {
   if (!item || props.applying) return
+  appliedKey.value = item.key
   emit('apply', item)
 }
 </script>
@@ -378,7 +395,10 @@ function applyVariant(item) {
           </li>
         </ul>
       </div>
-      <p v-if="curtailment && curtailment.feed_in_limit_kw != null" class="mt-2 font-semibold">
+      <p v-if="offGrid && curtailment" class="mt-2 font-semibold">
+        Inselanlage – ungenutzter Überschuss (abgeregelt): {{ formatKwh(curtailment.curtailed_kwh, 0) }}/Jahr.
+      </p>
+      <p v-else-if="curtailment && curtailment.feed_in_limit_kw != null" class="mt-2 font-semibold">
         Einspeisebegrenzung {{ rounded(curtailment.feed_in_limit_kw, 1) }} kW aktiv –
         durch Einspeisebegrenzung abgeregelt:
         {{ formatKwh(curtailment.curtailed_kwh, 0) }}/Jahr und
@@ -851,7 +871,7 @@ function applyVariant(item) {
                 <p class="font-semibold text-ink">{{ rounded(scenario.cycles, 0) }}</p>
               </div>
               <div>
-                <p class="text-[8.5px] uppercase tracking-wide text-faint">Netzbezug</p>
+                <p class="text-[8.5px] uppercase tracking-wide text-faint">{{ importLabel }}</p>
                 <p class="font-semibold text-ink">{{ rounded(scenario.import_kwh, 0) }} kWh</p>
               </div>
             </div>
@@ -1011,8 +1031,8 @@ function applyVariant(item) {
             @click="applyVariant(item)"
           >
             <AppIcon v-if="applying" name="refresh" :size="13" class="animate-spin" />
-            <AppIcon v-else name="check" :size="13" />
-            Diese Variante übernehmen
+            <AppIcon v-else-if="variantApplied(item)" name="check" :size="13" />
+            {{ variantApplied(item) ? 'Variante übernommen' : 'Diese Variante übernehmen' }}
           </button>
         </article>
       </div>
@@ -1033,13 +1053,13 @@ function applyVariant(item) {
       <div class="grid gap-3 lg:grid-cols-2">
         <div class="rounded-2xl border border-line bg-card p-3">
           <p class="text-[12px] font-semibold text-ink">Monatsbilanz</p>
-          <p class="text-[10px] text-faint">PV-Erzeugung, Last, Netzbezug und Einspeisung im Jahresverlauf.</p>
+          <p class="text-[10px] text-faint">{{ offGrid ? 'PV-Erzeugung, Last und Ersatzstrom (Generator) im Jahresverlauf.' : 'PV-Erzeugung, Last, Netzbezug und Einspeisung im Jahresverlauf.' }}</p>
           <BaseChart :option="monthlyOption" :height="260" class="mt-2" />
           <div class="mt-2 max-h-52 overflow-auto">
             <table class="data-table min-w-[620px]">
               <thead>
                 <tr>
-                  <th>Monat</th><th>PV</th><th>Last</th><th>Netzbezug</th><th>Einspeisung</th>
+                  <th>Monat</th><th>PV</th><th>Last</th><th>{{ importLabel }}</th><th v-if="!offGrid">Einspeisung</th>
                   <th v-if="hotWaterActive">WW aus PV</th>
                   <th v-if="hotWaterActive">WW Kessel</th>
                   <th>Autarkie</th>
@@ -1051,7 +1071,7 @@ function applyVariant(item) {
                   <td class="tabular-nums">{{ rounded(item.pv_kwh, 0) }}</td>
                   <td class="tabular-nums">{{ rounded(item.load_kwh, 0) }}</td>
                   <td class="tabular-nums">{{ rounded(item.import_kwh, 0) }}</td>
-                  <td class="tabular-nums">{{ rounded(item.export_kwh, 0) }}</td>
+                  <td v-if="!offGrid" class="tabular-nums">{{ rounded(item.export_kwh, 0) }}</td>
                   <td v-if="hotWaterActive" class="tabular-nums">{{ rounded(item.dhw_pv_kwh, 0) }}</td>
                   <td v-if="hotWaterActive" class="tabular-nums">{{ rounded(item.dhw_boiler_kwh, 0) }}</td>
                   <td class="tabular-nums">{{ formatPercent(item.autarky) }}</td>

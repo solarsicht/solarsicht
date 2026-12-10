@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Iterable, Sequence
 
@@ -318,6 +318,121 @@ def existing_pv_inverter_replacement(
             )
         ),
     }
+
+
+BALCONY_DEFAULT_AC_KW = 0.8
+BALCONY_ROUND_TRIP = 0.9
+
+
+def balcony_dispatch(
+    pv_kwh: np.ndarray,
+    load_kwh: np.ndarray,
+    *,
+    ac_limit_kw: float = BALCONY_DEFAULT_AC_KW,
+    battery_kwh: float = 0.0,
+    round_trip: float = BALCONY_ROUND_TRIP,
+) -> dict[str, np.ndarray]:
+    """Stundenweise Rechnung eines Balkonkraftwerks (07.12.26).
+
+    Der Wechselrichter gibt höchstens ``ac_limit_kw`` ins Hausnetz ab
+    (800 W). Ohne Speicher geht der Rest verloren bzw. wird gedrosselt; mit
+    Speicher lädt der DC-Überschuss den Akku, der abends wieder bis zur
+    AC-Grenze ins Haus liefert. Eingespeister Strom bringt beim
+    Balkonkraftwerk normalerweise kein Geld und zählt deshalb nicht.
+    """
+
+    pv = np.maximum(np.asarray(pv_kwh, dtype=float), 0.0)
+    load = np.maximum(np.asarray(load_kwh, dtype=float), 0.0)
+    n = len(pv)
+    cap = max(0.0, float(ac_limit_kw))
+    usable = max(0.0, float(battery_kwh)) * 0.9
+    eff = math.sqrt(max(0.5, min(1.0, float(round_trip))))
+    covered = np.zeros(n)
+    export = np.zeros(n)
+    lost = np.zeros(n)
+    soc = 0.0
+    for t in range(n):
+        p = pv[t]
+        need = load[t]
+        direct = min(p, cap, need)
+        rest = p - direct
+        ac_left = cap - direct
+        if usable > 0 and rest > 0:
+            charge = min(rest, (usable - soc) / eff)
+            soc += charge * eff
+            rest -= charge
+        out = min(rest, ac_left)
+        export[t] = out
+        lost[t] = rest - out
+        ac_left -= out
+        served = direct
+        if usable > 0 and soc > 0 and need > direct and ac_left > 0:
+            discharge = min(need - direct, ac_left, soc * eff)
+            soc -= discharge / eff
+            served += discharge
+        covered[t] = served
+    return {"covered": covered, "export": export, "lost": lost}
+
+
+def _thousands(value: float) -> str:
+    return f"{int(round(value)):,}".replace(",", ".")
+
+
+def _apply_balcony(
+    site: Any,
+    weather: Any,
+    existing: Any,
+    load: Any,
+) -> tuple[Any, dict[str, Any]]:
+    """Balkonkraftwerk vom Hausverbrauch abziehen; liefert Last und Info."""
+
+    kwp = max(0.0, float(existing.kwp))
+    ac = existing.ac_limit_kw
+    ac_kw = BALCONY_DEFAULT_AC_KW if ac is None else max(0.0, float(ac))
+    battery = max(0.0, float(getattr(existing, "battery_kwh", 0.0) or 0.0))
+    surface = existing_pv_surface(
+        site,
+        weather,
+        kwp=kwp,
+        tilt=float(existing.tilt),
+        azimuth=float(existing.azimuth),
+        degradation_factor=1.0,
+        name="Balkonkraftwerk",
+        surface_id="balcony",
+    )
+    pv = np.asarray(surface.specific_kwh_per_kwp, dtype=float) * kwp
+    total = load.total_kwh.to_numpy(dtype=float)
+    result = balcony_dispatch(pv, total, ac_limit_kw=ac_kw, battery_kwh=battery)
+    covered = result["covered"]
+    new_total = np.maximum(total - covered, 0.0)
+    household = load.household_kwh.to_numpy(dtype=float)
+    new_household = np.maximum(household - covered, 0.0)
+    covered_kwh = float(covered.sum())
+    load = replace(
+        load,
+        total_kwh=pd.Series(new_total, index=load.total_kwh.index),
+        household_kwh=pd.Series(new_household, index=load.household_kwh.index),
+        annual_kwh=max(0.0, float(load.annual_kwh) - covered_kwh),
+        household_annual_kwh=max(1.0, float(load.household_annual_kwh) - covered_kwh),
+    )
+    produced = float(pv.sum())
+    info = {
+        "kwp": round(kwp, 2),
+        "ac_limit_kw": round(ac_kw, 2),
+        "battery_kwh": round(battery, 1),
+        "annual_kwh": round(produced, 0),
+        "covered_kwh": round(covered_kwh, 0),
+        "export_kwh": round(float(result["export"].sum()), 0),
+        "lost_kwh": round(float(result["lost"].sum()), 0),
+    }
+    info["text"] = (
+        f"Dein Balkonkraftwerk ({_de_number(kwp)} kWp, {_de_number(ac_kw)} kW Ausgang"
+        + (f", {_de_number(battery)} kWh Speicher" if battery > 0 else ", ohne Speicher")
+        + f") erzeugt ca. {_thousands(produced)} kWh im Jahr und deckt davon ca. "
+        f"{_thousands(covered_kwh)} kWh deines Verbrauchs. Es läuft weiter – die "
+        "neue Anlage wird für den restlichen Bedarf geplant."
+    )
+    return load, info
 
 
 def _grid_registration_info(country: str, existing_present: bool) -> dict[str, Any]:
@@ -2070,6 +2185,7 @@ def _economics(
             ),
             0,
         ),
+        "cashflows_pv": [round(float(value), 0) for value in cashflows_pv],
         "pv_only": {
             "capex_eur": round(capex_pv_only, 0),
             "capex_net_eur": round(capex_net_pv, 0),
@@ -3555,6 +3671,25 @@ def _build_existing_pathways(
     }
 
 
+def effective_energy(energy: Any) -> Any:
+    """Inselanlage: Einspeisung 0 und auf 0 kW begrenzt, fester Preis für Ersatzstrom.
+
+    Die gespeicherten Netz-Werte bleiben unverändert – sie gelten wieder, sobald
+    der Netzanschluss eingeschaltet wird.
+    """
+
+    if energy is None or getattr(energy, "grid_connection", "grid") != "off_grid":
+        return energy
+    tariff = energy.tariff.model_copy(update={"type": "fixed", "feed_in_ct_kwh": 0.0, "feed_in_escalation_pct": 0.0})
+    return energy.model_copy(update={"tariff": tariff, "feed_in_limit_kw": 0.0})
+
+
+def _effective_site(site: Site) -> Site:
+    if site.energy is None or getattr(site.energy, "grid_connection", "grid") != "off_grid":
+        return site
+    return site.model_copy(update={"energy": effective_energy(site.energy)})
+
+
 def simulate_sizing(
     site: Site,
     *,
@@ -3575,6 +3710,7 @@ def simulate_sizing(
     """
 
     started = time.perf_counter()
+    site = _effective_site(site)
     reference = int(
         reference_year
         if reference_year is not None
@@ -3634,6 +3770,13 @@ def simulate_sizing(
         timezone=site.timezone,
         solar_thermal_summer_kwh=solar_thermal_summer_kwh,
     )
+    balcony_info: dict[str, Any] | None = None
+    existing_raw = getattr(energy, "existing_pv", None)
+    if existing_raw is not None and getattr(existing_raw, "balcony_active", False):
+        try:
+            load, balcony_info = _apply_balcony(site, weather, existing_raw, load)
+        except Exception:  # noqa: BLE001 - Planung soll trotzdem laufen
+            LOGGER.exception("Balkonkraftwerk konnte nicht gerechnet werden")
     hot_water_profile = load.hot_water_profile
     hot_water_spec = _hot_water_spec(
         hot_water_profile,
@@ -4581,7 +4724,17 @@ def simulate_sizing(
                 "genehmigt ist – die Angabe in der Planung ist eine Annahme.",
             ]
         )
-    if feed_in_limit_kw is not None:
+    off_grid = getattr(energy, "grid_connection", "grid") == "off_grid"
+    if off_grid:
+        planning_checklist = [
+            "Inselanlage: keine Netzanmeldung und keine Einspeisung – was Haus und "
+            "Akku nicht aufnehmen, regelt der Wechselrichter ab.",
+            "Inselwechselrichter mit genug Dauer- und Spitzenleistung für die größten "
+            "Verbraucher wählen (Anlaufströme von Pumpen, Kompressoren).",
+            "Für lange Schlechtwetterphasen im Winter Ersatzstrom einplanen "
+            "(Generator) – die Menge steht in der Auswertung als Ersatzstrom.",
+        ]
+    elif feed_in_limit_kw is not None:
         planning_checklist.append(
             f"Einspeisebegrenzung {_de_number(feed_in_limit_kw)} kW: Der Wechselrichter "
             "wird auf diese Leistung begrenzt; Überschuss wird abgeregelt."
@@ -4679,14 +4832,16 @@ def simulate_sizing(
                 fallback=assumed,
             ),
             "existing_pv": existing_payload.get("recommendation"),
-            "existing_pv_text": existing_pv_text,
+            "existing_pv_text": existing_pv_text or (balcony_info or {}).get("text"),
         },
+        "balcony": balcony_info,
         "existing_pv": existing_payload,
         "feed_in_limit_kw": (
             None if feed_in_limit_kw is None else round(feed_in_limit_kw, 2)
         ),
         "grid_registration": grid_registration,
         "checklist": planning_checklist,
+        "off_grid": off_grid,
         "curtailment": {
             "feed_in_limit_kw": (
                 None if feed_in_limit_kw is None else round(feed_in_limit_kw, 2)
@@ -4970,6 +5125,7 @@ def compare_layouts(
 
     from .pv_profile import _specific_series, surface_shadow_loss_pct  # noqa: PLC0415
 
+    site = _effective_site(site)
     energy = site.energy or EnergyDemand.model_validate(energy_defaults("AT"))
     defaults = country_defaults(energy.country if energy.country in COUNTRY_DEFAULTS else "AT")
     params = BatteryParameters.from_config(site.battery)

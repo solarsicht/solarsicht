@@ -227,7 +227,6 @@ onBeforeUnmount(() => {
         <button type="button" class="btn-secondary btn-sm" :disabled="saving" @click="emit('close')">Abbrechen</button>
         <button type="button" class="btn-primary btn-sm" :disabled="saving || !valid" @click="save">
           <AppIcon v-if="saving" name="refresh" :size="14" class="animate-spin" />
-          <AppIcon v-else name="check" :size="14" />
           {{ saving ? 'Speichern…' : 'Speichern' }}
         </button>
       </div>

@@ -14,18 +14,17 @@
   --shadow-color: 20 50 35;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --c-canvas: 8 14 11;
-    --c-card: 16 25 20;
-    --c-raised: 22 33 27;
-    --c-ink: 232 241 236;
-    --c-muted: 156 174 164;
-    --c-faint: 112 132 121;
-    --c-line: 37 53 45;
-    --shadow-color: 0 0 0;
-  }
+/* Dunkel: Klasse .dark auf <html> (Auto/Hell/Dunkel, siehe useDarkMode). */
+:root.dark {
+  color-scheme: dark;
+  --c-canvas: 8 14 11;
+  --c-card: 16 25 20;
+  --c-raised: 22 33 27;
+  --c-ink: 232 241 236;
+  --c-muted: 156 174 164;
+  --c-faint: 112 132 121;
+  --c-line: 37 53 45;
+  --shadow-color: 0 0 0;
 }
 
 @layer base {
@@ -61,11 +60,9 @@
     color: #14532d;
   }
 
-  @media (prefers-color-scheme: dark) {
-    ::selection {
-      background: #166534;
-      color: #f0fdf4;
-    }
+  .dark ::selection {
+    background: #166534;
+    color: #f0fdf4;
   }
 
   :focus-visible {
@@ -292,21 +289,19 @@
     outline-offset: 2px;
   }
 
-  @media (prefers-color-scheme: dark) {
-    .toggle {
-      background: #263a30;
-      border-color: #334b3e;
-    }
-    .toggle::after {
-      background: #dbe7df;
-    }
-    .toggle:checked {
-      background: #16a34a;
-      border-color: #16a34a;
-    }
-    .select {
-      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%239cb2a4' stroke-width='2'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' d='M19.5 8.25l-7.5 7.5-7.5-7.5'/%3E%3C/svg%3E");
-    }
+  .dark .toggle {
+    background: #263a30;
+    border-color: #334b3e;
+  }
+  .dark .toggle::after {
+    background: #dbe7df;
+  }
+  .dark .toggle:checked {
+    background: #16a34a;
+    border-color: #16a34a;
+  }
+  .dark .select {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%239cb2a4' stroke-width='2'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' d='M19.5 8.25l-7.5 7.5-7.5-7.5'/%3E%3C/svg%3E");
   }
 
   .range {

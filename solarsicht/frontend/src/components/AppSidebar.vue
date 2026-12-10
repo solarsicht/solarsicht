@@ -8,6 +8,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useSiteStore } from '@/stores/site'
 import { toast } from '@/lib/toast'
 import { api } from '@/lib/api'
+import { useDarkMode } from '@/composables/useDarkMode'
 
 defineProps({
   collapsed: { type: Boolean, default: false },
@@ -15,6 +16,14 @@ defineProps({
 })
 
 const emit = defineEmits(['toggle', 'navigate', 'legal'])
+
+const { theme, cycleTheme } = useDarkMode()
+const themeLabel = computed(() => ({
+  auto: 'Farbschema: wie das System',
+  light: 'Farbschema: hell',
+  dark: 'Farbschema: dunkel',
+}[theme.value]))
+const themeIcon = computed(() => ({ auto: 'eye', light: 'sun', dark: 'moon' }[theme.value]))
 
 const route = useRoute()
 const router = useRouter()
@@ -271,6 +280,16 @@ function go(tab) {
       >
         <AppIcon name="info" :size="14" />
         <span :class="collapsed ? 'lg:hidden' : ''">Hinweise &amp; Haftung</span>
+      </button>
+      <button
+        type="button"
+        class="btn-ghost btn-xs mb-2 w-full justify-start"
+        :class="collapsed ? 'lg:w-10 lg:justify-center lg:px-0' : ''"
+        :title="themeLabel + ' – klicken zum Wechseln (Auto → Hell → Dunkel)'"
+        @click="cycleTheme"
+      >
+        <AppIcon :name="themeIcon" :size="14" />
+        <span :class="collapsed ? 'lg:hidden' : ''">{{ themeLabel }}</span>
       </button>
       <a
         href="https://ko-fi.com/solarsicht"

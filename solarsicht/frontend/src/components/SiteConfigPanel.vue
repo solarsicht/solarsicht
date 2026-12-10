@@ -6,6 +6,7 @@ import AppIcon from '@/components/AppIcon.vue'
 // (and the Leaflet bundle) is loaded on demand.
 const LocationDialog = defineAsyncComponent(() => import('./config/LocationDialog.vue'))
 const PlannerDialog = defineAsyncComponent(() => import('./config/PlannerDialog.vue'))
+const QuickCheckDialog = defineAsyncComponent(() => import('./config/QuickCheckDialog.vue'))
 import SystemDialog from './config/SystemDialog.vue'
 import DataSourceDialog from './config/DataSourceDialog.vue'
 import ShadingDialog from './config/ShadingDialog.vue'
@@ -114,6 +115,17 @@ const cards = computed(() => sortSetupCards([
     badge: '',
   },
   {
+    key: 'quickcheck',
+    title: 'Schnellcheck: Lohnt sich PV?',
+    icon: 'sun',
+    accent: 'text-amber-700 bg-amber-50 dark:bg-amber-900/25 dark:text-amber-300',
+    lines: [
+      'Grobe Abschätzung in einer Minute',
+      'Ohne Dachplanung · mit echtem Wetter am Standort',
+    ],
+    badge: '',
+  },
+  {
     key: 'planner',
     title: 'Anlagen-Planer',
     icon: 'layers',
@@ -193,12 +205,12 @@ const cards = computed(() => sortSetupCards([
   },
   {
     key: 'modules',
-    title: 'Module-Defaults',
+    title: 'Modul-Vorgaben',
     icon: 'modules',
     accent: 'text-violet-700 bg-violet-50 dark:bg-violet-900/25 dark:text-violet-300',
     lines: [
       `${moduleDefaultTech.value.label}, ${nf(moduleDefaults.value.temp_coeff_pct, 2)} %/°C`,
-      `${mppts.value.length} MPPT · Standard für neue Flächen`,
+      'Vorlage für neue MPPTs',
     ],
     badge: '',
   },
@@ -363,6 +375,13 @@ defineExpose({ openSnowFor, openLocation, openSystem, openChargePlan })
       :saving="state.siteSaving"
       @close="closeDialog"
       @save="handleSave"
+    />
+    <QuickCheckDialog
+      v-if="activeDialog === 'quickcheck'"
+      :open="true"
+      :site="site"
+      @close="closeDialog"
+      @plan="openDialog('planner')"
     />
     <PlannerDialog
       v-if="activeDialog === 'planner'"
