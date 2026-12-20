@@ -18,7 +18,7 @@ from typing import Any, Callable
 
 import pandas as pd
 
-from . import charge_plan, ha_client, local_sources, mqtt_publisher, shortterm, victron
+from . import charge_plan, ha_client, local_sources, mqtt_publisher, shade_detect, shortterm, victron
 from .config_model import Site
 from .engine import compute_forecast
 from .prices import PriceSeries, load_price_series
@@ -40,6 +40,11 @@ SHORTTERM_ACTUAL_MEAN_MIN = 10
 SHORTTERM_STATION_MEAN_MIN = 15
 
 SENSOR_PREFIX = "sensor.solarsicht"
+# Shading detection from measured MPPT power.
+SHADING_BACKFILL_DAYS = 10      # HA keeps fine-grained history ~10 days
+SHADING_KEEP_DAYS = 400         # one year of sun positions + margin
+SHADING_ANALYZE_AFTER_HOUR = 17 # local hour after which the daily analysis runs
+SHADING_SENSOR = "sensor.solarsicht_verschattung_vorschlaege"
 
 
 def entity_slug(value: str) -> str:
@@ -545,6 +550,148 @@ class ForecastService:
         if calculated.date() != now.date():
             return None
         return stored
+
+    # ------------------------------------------------------------------
+    # shading detection
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _fine_power(entity: str, start: datetime, end: datetime) -> pd.Series | None:
+        """Time-weighted 5-minute mean power (W) from HA history."""
+
+        history = ha_client.get_history(entity, start, end)
+        if history is None:
+            return None
+        stamps: list[pd.Timestamp] = []
+        values: list[float] = []
+        for state in history:
+            number = ha_client._number(state)
+            stamp = ha_client._timestamp(state)
+            if number is None or stamp is None:
+                continue
+            stamps.append(stamp)
+            values.append(number * ha_client._power_factor(ha_client._unit(state)))
+        if not values:
+            return pd.Series(dtype=float, index=pd.DatetimeIndex([], tz="UTC"))
+        series = pd.Series(values, index=pd.DatetimeIndex(stamps))
+        series = series[~series.index.duplicated(keep="last")].sort_index()
+        # HA stores changes only: hold each value until the next change.
+        minute = series.resample("1min").last().ffill(limit=30)
+        five = minute.resample("5min").mean().dropna()
+        # Drop the still running bucket.
+        cutoff = pd.Timestamp(end).tz_convert("UTC").floor("5min")
+        return five[five.index < cutoff]
+
+    def collect_mppt_samples(self, site: Site | None = None) -> int:
+        """Archive 5-minute MPPT power for the shading detection."""
+
+        site = site or self.storage.get_site()
+        if not ha_client.configured():
+            return 0
+        now = datetime.now(site.tz)
+        written = 0
+        for inverter in site.inverters:
+            for mppt in inverter.mppts:
+                if not mppt.ha_power_entity:
+                    continue
+                last = self.storage.last_mppt_sample_ts(mppt.id)
+                if last is None:
+                    start = now - timedelta(days=SHADING_BACKFILL_DAYS)
+                else:
+                    start = max(
+                        datetime.fromtimestamp(last, tz=site.tz) - timedelta(minutes=15),
+                        now - timedelta(days=SHADING_BACKFILL_DAYS),
+                    )
+                # Fetch day by day to keep single HA requests small.
+                cursor = start
+                while cursor < now:
+                    chunk_end = min(cursor + timedelta(days=1), now)
+                    try:
+                        series = self._fine_power(mppt.ha_power_entity, cursor, chunk_end)
+                    except Exception as exc:  # noqa: BLE001
+                        LOGGER.warning("MPPT-Verlauf %s nicht lesbar: %s", mppt.ha_power_entity, exc)
+                        series = None
+                    if series is not None and len(series):
+                        written += self.storage.save_mppt_samples(mppt.id, series)
+                    cursor = chunk_end
+        cutoff = now - timedelta(days=SHADING_KEEP_DAYS)
+        self.storage.prune_mppt_samples(int(cutoff.timestamp()))
+        return written
+
+    def run_shading_detect(self, site: Site | None = None) -> dict[str, Any]:
+        """Analyse the archive and store suggestions (never changes the site)."""
+
+        site = site or self.storage.get_site()
+        previous = self.storage.get_shading_detect() or {}
+        dismissed = {
+            key
+            for key, value in (previous.get("mppts") or {}).items()
+            if value.get("dismissed")
+        }
+        results: dict[str, dict[str, Any]] = {}
+        for inverter in site.inverters:
+            for mppt in inverter.mppts:
+                power = self.storage.get_mppt_samples(mppt.id) if mppt.ha_power_entity else None
+                result = shade_detect.analyze_mppt(site, mppt, power).as_dict()
+                result["inverter"] = inverter.name
+                result["is_new"] = shade_detect.is_new(result, mppt)
+                old = (previous.get("mppts") or {}).get(mppt.id) or {}
+                same = (
+                    old.get("obstacles") == result["obstacles"]
+                    and old.get("grid") == result["grid"]
+                )
+                result["dismissed"] = mppt.id in dismissed and same
+                results[mppt.id] = result
+        stats = self.storage.mppt_sample_stats()
+        days = 0
+        if stats.get("first") and stats.get("last"):
+            days = int((stats["last"] - stats["first"]) / 86400) + 1
+        payload = shade_detect.summary_payload(results, days, datetime.now(site.tz))
+        self.storage.save_shading_detect(payload)
+        self.publish_shading_state(site, payload)
+        return payload
+
+    def publish_shading_state(self, site: Site, payload: dict[str, Any] | None = None) -> None:
+        if not site.ha_publish or not ha_client.configured():
+            return
+        payload = payload or self.storage.get_shading_detect() or {}
+        open_items = [
+            value
+            for value in (payload.get("mppts") or {}).values()
+            if (value.get("is_new") or value.get("loss_hint")) and not value.get("dismissed")
+        ]
+        attributes = {
+            "friendly_name": "SolarSicht Verschattungs-Vorschläge",
+            "icon": "mdi:weather-sunny-off",
+            "ausgewertet": payload.get("generated_at"),
+            "tage_mit_daten": payload.get("samples_days"),
+            "vorschlaege": [
+                {
+                    "mppt": value.get("name"),
+                    "hindernisse": len(value.get("obstacles") or []),
+                    "raster_monate": sorted((value.get("grid") or {}).keys()),
+                    "dauerverlust": (value.get("loss_hint") or {}).get("factor"),
+                    "klare_tage": len(value.get("clear_days") or []),
+                }
+                for value in open_items
+            ],
+        }
+        try:
+            ha_client.set_state(SHADING_SENSOR, len(open_items), attributes)
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.warning("Verschattungs-Sensor nicht veröffentlicht: %s", exc)
+
+    def shading_detect_due(self, site: Site) -> bool:
+        now = datetime.now(site.tz)
+        if now.hour < SHADING_ANALYZE_AFTER_HOUR:
+            return False
+        previous = self.storage.get_shading_detect()
+        if not previous or not previous.get("generated_at"):
+            return True
+        try:
+            last = datetime.fromisoformat(previous["generated_at"]).astimezone(site.tz)
+        except ValueError:
+            return True
+        return last.date() < now.date()
 
     def collect_irradiance(self, site: Site | None = None) -> int:
         """Store measured daily irradiation for the weather comparison."""
@@ -1176,6 +1323,12 @@ class Scheduler:
                 await asyncio.to_thread(self.service.collect_irradiance, site)
             except Exception as exc:  # noqa: BLE001
                 LOGGER.error("Einstrahlungswerte konnten nicht geladen werden: %s", exc)
+            try:
+                await asyncio.to_thread(self.service.collect_mppt_samples, site)
+                if self.service.shading_detect_due(site):
+                    await asyncio.to_thread(self.service.run_shading_detect, site)
+            except Exception as exc:  # noqa: BLE001
+                LOGGER.error("Verschattungs-Erkennung fehlgeschlagen: %s", exc)
             if getattr(site.charge_plan, "enabled", False):
                 try:
                     await asyncio.to_thread(

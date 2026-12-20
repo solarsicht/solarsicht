@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch 
 import ModalShell from '@/components/ModalShell.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import ObstacleHelp from './ObstacleHelp.vue'
+import ShadingDetectPanel from './ShadingDetectPanel.vue'
 import {
   MONTHS_SHORT,
   clamp,
@@ -11,7 +12,8 @@ import {
   normalizeGrid,
   normalizeMonthly,
 } from '@/lib/utils'
-import { defaultShadingProfile } from '@/lib/site'
+import { defaultShadingProfile, normalizeSite } from '@/lib/site'
+import { useSiteStore } from '@/stores/site'
 
 const ObstacleWizard = defineAsyncComponent(() => import('./ObstacleWizard.vue'))
 
@@ -21,6 +23,7 @@ const props = defineProps({
   saving: { type: Boolean, default: false },
 })
 const emit = defineEmits(['close', 'save'])
+const { state: siteState } = useSiteStore()
 
 const allMppts = computed(() => props.site.inverters.flatMap((inverter) =>
   inverter.mppts.map((mppt) => ({
@@ -220,6 +223,36 @@ function resetCurrent() {
   }
 }
 
+function handleDetectApplied({ site: savedSite, mpptId }) {
+  const id = mpptId || selectedId.value
+  const savedMppt = savedSite?.inverters
+    ?.flatMap((inverter) => inverter.mppts || [])
+    .find((mppt) => mppt.id === id)
+  if (savedMppt && drafts.value[id]) {
+    drafts.value[id] = {
+      obstacles: deepClone(savedMppt.obstacles || []),
+      shading_profile: {
+        mode: ['off', 'monthly', 'grid'].includes(savedMppt.shading_profile?.mode)
+          ? savedMppt.shading_profile.mode
+          : 'off',
+        monthly: normalizeMonthly(savedMppt.shading_profile?.monthly),
+        grid: normalizeGrid(savedMppt.shading_profile?.grid),
+      },
+    }
+  }
+  // Der Vorschlag wurde serverseitig gespeichert: Geöffneten Assistenten
+  // schließen, weil sich seine Hindernisliste geändert haben kann.
+  wizardIndex.value = -1
+  wizardSnapshot.value = null
+  wizardIsNew.value = false
+  if (savedSite) {
+    siteState.site = normalizeSite({
+      ...savedSite,
+      updated_at: savedSite.updated_at || props.site.updated_at || new Date().toISOString(),
+    })
+  }
+}
+
 function save() {
   const next = deepClone(props.site)
   for (const inverter of next.inverters) {
@@ -235,7 +268,7 @@ function save() {
           az_to: clamp(obstacle.az_to, 0, 360),
           height: clamp(obstacle.height, 0, 90),
         }
-        if (obstacle.source === 'osm' || obstacle.source === 'manual') {
+        if (obstacle.source === 'osm' || obstacle.source === 'manual' || obstacle.source === 'messung') {
           nextObstacle.source = obstacle.source
         }
         if (obstacle.osm_id !== null && obstacle.osm_id !== undefined && obstacle.osm_id !== '') {
@@ -500,6 +533,16 @@ const brushChoices = [0, 25, 50, 75, 100]
           </div>
         </section>
       </div>
+
+      <ShadingDetectPanel
+        v-if="selectedMppt"
+        :open="open"
+        :site="site"
+        :mppt="selectedMppt"
+        :obstacles="current?.obstacles || []"
+        :saving="saving"
+        @applied="handleDetectApplied"
+      />
     </div>
 
     <template #footer>

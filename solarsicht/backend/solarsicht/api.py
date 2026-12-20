@@ -28,7 +28,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from . import __version__, ha_client, local_sources, shortterm, victron
+from . import __version__, ha_client, local_sources, shade_detect, shortterm, victron
 from .auth import (
     COOKIE_NAME,
     SESSION_DAYS,
@@ -447,6 +447,38 @@ def _energy_state(site: Site) -> dict[str, Any]:
         "defaults": planning_defaults(country),
         "sources": planning_defaults(country).get("sources", []),
     }
+
+
+def _check_site_version(sent: str | None, existing: Site) -> None:
+    """Optimistic locking for PUT /api/site (fix 19.12.2026).
+
+    The frontend always sends the whole site as it was loaded.  When a second
+    client (another browser tab, the API, a script) saved in between, the
+    older copy silently overwrote the newer one.  The web frontend sends the
+    ``updated_at`` it loaded in the header ``X-SolarSicht-Site-Version``; if
+    the stored site is newer, refuse with 409 so it reloads instead of
+    overwriting.  Requests without the header (scripts, older clients) keep
+    the previous behaviour.
+    """
+
+    stored = existing.updated_at
+    if not sent or stored is None:
+        return
+    try:
+        sent_dt = datetime.fromisoformat(str(sent).replace("Z", "+00:00"))
+    except ValueError:
+        return
+    if sent_dt.tzinfo is None:
+        sent_dt = sent_dt.replace(tzinfo=timezone.utc)
+    stored_dt = stored if stored.tzinfo else stored.replace(tzinfo=timezone.utc)
+    if abs((stored_dt - sent_dt).total_seconds()) > 0.001:
+        raise HTTPException(
+            409,
+            detail=(
+                "Die Anlage wurde inzwischen an anderer Stelle geändert. "
+                "Der aktuelle Stand wird neu geladen – bitte die Änderung noch einmal machen."
+            ),
+        )
 
 
 def _merge_planner(raw: dict[str, Any], existing: Site) -> dict[str, Any]:
@@ -2001,6 +2033,7 @@ def create_app(
             except Exception:  # noqa: BLE001 - first save has no stored site
                 existing = None
             if existing is not None:
+                _check_site_version(request.headers.get("x-solarsicht-site-version"), existing)
                 raw = _preserve_ha_fields(raw, existing)
                 raw = _merge_planner(raw, existing)
         site = _validate_site(raw)
@@ -2391,6 +2424,70 @@ def create_app(
             return {**cached, "cached": True}
         result = await asyncio.to_thread(victron.discover_devices, source, timeout=10.0)
         return {**result, "cached": False}
+
+    # ------------------------------------------------------------------
+    # shading detection from measured MPPT power (suggestions only)
+    # ------------------------------------------------------------------
+    def _shading_payload(request: Request) -> dict[str, Any]:
+        payload = request.app.state.storage.get_shading_detect()
+        if payload is None:
+            payload = {"generated_at": None, "samples_days": 0, "mppts": {}}
+        return payload
+
+    @app.get("/api/shading/detect")
+    async def get_shading_detect(request: Request) -> dict[str, Any]:
+        return _shading_payload(request)
+
+    @app.post("/api/shading/detect/run")
+    async def run_shading_detect(request: Request) -> dict[str, Any]:
+        service = request.app.state.forecast_service
+        site = request.app.state.storage.get_site()
+        await asyncio.to_thread(service.collect_mppt_samples, site)
+        return await asyncio.to_thread(service.run_shading_detect, site)
+
+    def _find_mppt(site: Any, mppt_id: str) -> Any:
+        for inverter in site.inverters:
+            for mppt in inverter.mppts:
+                if mppt.id == mppt_id:
+                    return mppt
+        raise HTTPException(404, detail="MPPT nicht gefunden.")
+
+    @app.post("/api/shading/detect/{mppt_id}/apply")
+    async def apply_shading_detect(
+        request: Request, mppt_id: str, payload: dict[str, Any] = Body(default={})
+    ) -> dict[str, Any]:
+        storage = request.app.state.storage
+        detect = _shading_payload(request)
+        result = (detect.get("mppts") or {}).get(mppt_id)
+        if not result:
+            raise HTTPException(404, detail="Für diesen MPPT liegt kein Vorschlag vor.")
+        use_obstacles = bool(payload.get("obstacles", True))
+        use_grid = bool(payload.get("grid", True))
+        site = storage.get_site()
+        mppt = _find_mppt(site, mppt_id)
+        shade_detect.apply_to_mppt(mppt, result, obstacles=use_obstacles, grid=use_grid)
+        saved = storage.save_site(_validate_site(site.model_dump(mode="json")))
+        result["is_new"] = shade_detect.is_new(result, _find_mppt(saved, mppt_id))
+        result["dismissed"] = False
+        detect["mppts"][mppt_id] = result
+        storage.save_shading_detect(detect)
+        service = request.app.state.forecast_service
+        await asyncio.to_thread(service.publish_shading_state, saved, detect)
+        return {"site": _site_payload(saved), "detect": detect}
+
+    @app.post("/api/shading/detect/{mppt_id}/dismiss")
+    async def dismiss_shading_detect(request: Request, mppt_id: str) -> dict[str, Any]:
+        storage = request.app.state.storage
+        detect = _shading_payload(request)
+        result = (detect.get("mppts") or {}).get(mppt_id)
+        if not result:
+            raise HTTPException(404, detail="Für diesen MPPT liegt kein Vorschlag vor.")
+        result["dismissed"] = True
+        storage.save_shading_detect(detect)
+        site = storage.get_site()
+        service = request.app.state.forecast_service
+        await asyncio.to_thread(service.publish_shading_state, site, detect)
+        return detect
 
     @app.post("/api/site/horizon/auto")
     async def auto_horizon(request: Request) -> dict[str, Any]:

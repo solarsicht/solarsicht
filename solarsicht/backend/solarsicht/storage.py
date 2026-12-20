@@ -109,6 +109,97 @@ class Storage:
             else Path(__file__).resolve().parents[1] / "example_site.json"
         )
         self._init_schema()
+        self._init_shading_schema()
+
+    # ------------------------------------------------------------------
+    # shading detection (5-minute MPPT samples + last analysis)
+    # ------------------------------------------------------------------
+    def _init_shading_schema(self) -> None:
+        with self._connect() as connection:
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS mppt_samples (
+                    mppt_id TEXT NOT NULL,
+                    ts INTEGER NOT NULL,
+                    power REAL NOT NULL,
+                    PRIMARY KEY (mppt_id, ts)
+                );
+                CREATE TABLE IF NOT EXISTS shading_detect (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    computed_at TEXT NOT NULL,
+                    payload BLOB NOT NULL
+                );
+                """
+            )
+
+    def save_mppt_samples(self, mppt_id: str, series: Any) -> int:
+        """Upsert 5-minute mean power (W) for one MPPT; index must be tz-aware."""
+
+        rows = []
+        for timestamp, value in series.items():
+            if value is None or value != value:  # NaN
+                continue
+            rows.append((mppt_id, int(timestamp.timestamp()), float(value)))
+        if not rows:
+            return 0
+        with self._connect() as connection:
+            connection.executemany(
+                "INSERT INTO mppt_samples (mppt_id, ts, power) VALUES (?, ?, ?) "
+                "ON CONFLICT(mppt_id, ts) DO UPDATE SET power = excluded.power",
+                rows,
+            )
+        return len(rows)
+
+    def get_mppt_samples(self, mppt_id: str, since_ts: int | None = None) -> Any:
+        import pandas as pd
+
+        query = "SELECT ts, power FROM mppt_samples WHERE mppt_id = ?"
+        params: list[Any] = [mppt_id]
+        if since_ts is not None:
+            query += " AND ts >= ?"
+            params.append(int(since_ts))
+        query += " ORDER BY ts"
+        with self._connect() as connection:
+            rows = connection.execute(query, params).fetchall()
+        if not rows:
+            return pd.Series(dtype=float, index=pd.DatetimeIndex([], tz="UTC"))
+        index = pd.to_datetime([row["ts"] for row in rows], unit="s", utc=True)
+        return pd.Series([row["power"] for row in rows], index=index, dtype=float)
+
+    def mppt_sample_stats(self) -> dict[str, Any]:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT MIN(ts) AS first, MAX(ts) AS last, COUNT(*) AS n FROM mppt_samples"
+            ).fetchone()
+        return {"first": row["first"], "last": row["last"], "count": row["n"]}
+
+    def last_mppt_sample_ts(self, mppt_id: str) -> int | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT MAX(ts) AS last FROM mppt_samples WHERE mppt_id = ?", (mppt_id,)
+            ).fetchone()
+        return row["last"] if row and row["last"] is not None else None
+
+    def prune_mppt_samples(self, before_ts: int) -> None:
+        with self._connect() as connection:
+            connection.execute("DELETE FROM mppt_samples WHERE ts < ?", (int(before_ts),))
+
+    def save_shading_detect(self, payload: dict[str, Any]) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as connection:
+            connection.execute(
+                "INSERT INTO shading_detect (id, computed_at, payload) VALUES (1, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET computed_at = excluded.computed_at, "
+                "payload = excluded.payload",
+                (now, _encode(payload)),
+            )
+
+    def get_shading_detect(self) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT payload FROM shading_detect WHERE id = 1"
+            ).fetchone()
+        return _decode(row["payload"]) if row else None
 
     # ------------------------------------------------------------------
     # connection helpers

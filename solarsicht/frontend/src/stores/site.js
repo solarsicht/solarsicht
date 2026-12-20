@@ -344,14 +344,38 @@ async function saveSite(nextSite, { quiet = false } = {}) {
       normalized.updated_at = new Date().toISOString()
       state.site = normalized
     } else {
-      const response = await api.put('site', normalized)
+      const response = await putSiteChecked(normalized)
       const saved = response && (response.id || response.inverters) ? response : normalized
-      state.site = normalizeSite({ ...saved, updated_at: new Date().toISOString() })
+      // Keep the server's updated_at: it is the version stamp for the next save.
+      state.site = normalizeSite({ ...saved, updated_at: saved.updated_at || new Date().toISOString() })
     }
     if (!quiet) toast.success('Konfiguration gespeichert.')
     return state.site
   } finally {
     state.siteSaving = false
+  }
+}
+
+// PUT site with conflict handling (fix 19.12.2026): the server answers 409
+// when the site was changed elsewhere since it was loaded.  Instead of
+// silently overwriting the newer version, reload it and tell the user.
+async function putSiteChecked(normalized) {
+  try {
+    const version = state.site?.updated_at
+    return await api.put('site', normalized, version
+      ? { headers: { 'X-SolarSicht-Site-Version': version } }
+      : {})
+  } catch (error) {
+    if (error?.status === 409) {
+      try {
+        const fresh = await api.get('site', { timeout: 30000 })
+        if (fresh && (fresh.id || fresh.inverters)) state.site = normalizeSite(fresh)
+      } catch (reloadError) {
+        console.warn('SolarSicht: Anlage konnte nach Konflikt nicht neu geladen werden.', reloadError)
+      }
+      toast.error(error.message || 'Die Anlage wurde inzwischen geändert und neu geladen.')
+    }
+    throw error
   }
 }
 
@@ -383,9 +407,15 @@ async function saveSnowSettings(nextSite, changes = []) {
       for (const change of changes) {
         await api.post(`mppt/${encodeURIComponent(change.id)}/snow`, change.manual)
       }
-      const response = await api.put('site', normalized)
+      if (changes.length) {
+        // The snow endpoint saves the site itself; take over its new version
+        // stamp so the following PUT is not mistaken for a conflict.
+        const fresh = await api.get('site', { timeout: 30000 })
+        if (fresh?.updated_at) normalized.updated_at = fresh.updated_at
+      }
+      const response = await putSiteChecked(normalized)
       const saved = response && (response.id || response.inverters) ? response : normalized
-      state.site = normalizeSite({ ...saved, updated_at: new Date().toISOString() })
+      state.site = normalizeSite({ ...saved, updated_at: saved.updated_at || new Date().toISOString() })
     }
     toast.success('Schnee-Einstellungen gespeichert.')
     return state.site

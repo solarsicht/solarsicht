@@ -191,7 +191,7 @@ function normalizeObstacles(raw) {
       // source/osm_id nur übernehmen, wenn sie wirklich vorhanden sind.
       // So bleiben alte, rein manuelle Hindernisse unverändert (und die
       // bestehenden UI-Tests sehen weiterhin genau drei Felder).
-      if (o.source === 'osm' || o.source === 'manual') obstacle.source = o.source
+      if (o.source === 'osm' || o.source === 'manual' || o.source === 'messung') obstacle.source = o.source
       if (o.osm_id !== null && o.osm_id !== undefined && o.osm_id !== '') {
         obstacle.osm_id = String(o.osm_id)
       }

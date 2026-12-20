@@ -267,7 +267,7 @@ function save() {
       az_to: clamp(o.az_to, 0, 360),
       height: clamp(o.height, 0, 90),
     }
-    if (o.source === 'osm' || o.source === 'manual') obstacle.source = o.source
+    if (o.source === 'osm' || o.source === 'manual' || o.source === 'messung') obstacle.source = o.source
     if (o.osm_id !== null && o.osm_id !== undefined && o.osm_id !== '') {
       obstacle.osm_id = String(o.osm_id)
     }

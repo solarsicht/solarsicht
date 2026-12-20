@@ -31,6 +31,7 @@ from .fog import (
     FOG_MAX_FORECAST_HOURS,
     apply_fog_correction,
 )
+from .iam import reflection_corrected
 from .nowcast import apply_nowcast
 from .shading import direct_shading_factor
 from .snow import (
@@ -258,8 +259,13 @@ def _poa(
         albedo=albedo,
         model=diffuse_model,
     )
-    direct = poa["poa_direct"].astype(float).fillna(0.0).clip(lower=0.0)
-    diffuse = poa["poa_diffuse"].astype(float).fillna(0.0).clip(lower=0.0)
+    if site.model.reflection_losses:
+        direct, diffuse = reflection_corrected(
+            poa, tilt, azimuth, solar_pos["apparent_zenith"], solar_pos["azimuth"]
+        )
+    else:
+        direct = poa["poa_direct"].astype(float).fillna(0.0).clip(lower=0.0)
+        diffuse = poa["poa_diffuse"].astype(float).fillna(0.0).clip(lower=0.0)
     total = (direct + diffuse).clip(lower=0.0)
     return total, direct, diffuse
 

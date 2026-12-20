@@ -299,9 +299,13 @@ def daily_last_value(entity: str, day: Any, tz: str | ZoneInfo | None = None) ->
 
 
 def power_series(
-    entity: str, start: Any, end: Any, tz: str | ZoneInfo | None = None
+    entity: str,
+    start: Any,
+    end: Any,
+    tz: str | ZoneInfo | None = None,
+    freq: str = "15min",
 ) -> pd.Series | None:
-    """15-minute mean power in W for *entity* between *start* and *end*.
+    """Mean power in W (default 15-minute buckets) for *entity*.
 
     ``kW`` (and ``MW``) are converted to Watt using
     ``unit_of_measurement``.  Invalid states are skipped.  Without HA
@@ -330,7 +334,7 @@ def power_series(
         return pd.Series(dtype=float, index=pd.DatetimeIndex([], tz="UTC"))
     series = pd.Series(values, index=pd.DatetimeIndex(timestamps, name="timestamp"))
     series = series[~series.index.duplicated(keep="last")].sort_index()
-    return series.resample("15min").mean().dropna()
+    return series.resample(freq).mean().dropna()
 
 
 def sensor_series(

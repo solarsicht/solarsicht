@@ -202,7 +202,17 @@ def _block_frame(
         return None
     frame = pd.DataFrame(data, index=index)
     frame = frame[~frame.index.duplicated(keep="first")].sort_index()
-    frame.index = frame.index + pd.Timedelta(minutes=shift_minutes)
+    # Open-Meteo radiation values are the mean of the PRECEDING interval
+    # (the 13:00 value covers 12:00-13:00).  Move them back to the interval
+    # centre.  All other variables are instantaneous and keep their stamp.
+    # Fix 19.12.2026: the shift was added instead of subtracted, which put
+    # the whole irradiance curve one hour late (hourly data).
+    radiation = [column for column in frame.columns if column in RADIATION_COLUMNS]
+    if radiation and shift_minutes:
+        shifted = frame[radiation].copy()
+        shifted.index = shifted.index - pd.Timedelta(minutes=shift_minutes)
+        others = frame.drop(columns=radiation)
+        frame = pd.concat([others, shifted], axis=1).sort_index()
     return frame
 
 
@@ -267,7 +277,8 @@ def _ensemble_quantiles(
                 continue
             quantiles = frame.quantile([0.1, 0.9], axis=1).T
             quantiles.columns = ["ghi_min", "ghi_max"]
-            quantiles.index = quantiles.index + pd.Timedelta(minutes=30)
+            # Preceding-hour means -> interval centre (fix 19.12.2026, was +30).
+            quantiles.index = quantiles.index - pd.Timedelta(minutes=30)
             quantiles = _to_target(quantiles, target, extrapolate=False)
             if quantiles is None:
                 continue
@@ -389,7 +400,8 @@ def _payload_index(payload: dict[str, Any], site) -> pd.DatetimeIndex | None:
         indices.append(_parse_times(minutely["time"], site.timezone))
     if not indices:
         return None
-    start = min(index.min() for index in indices)
+    # Radiation is moved back to the interval centre (up to 30 min).
+    start = min(index.min() for index in indices) - pd.Timedelta(minutes=30)
     end = max(index.max() for index in indices)
     if hourly.get("time") and (
         not minutely.get("time")
@@ -443,10 +455,18 @@ def _payload_raw_frame(
             if part is not None and column in part.columns
         ]
         for part in sources:
-            series = part[column].reindex(target)
-            if column != "weather_code":
-                series = series.astype(float).interpolate(
-                    method="time", limit_area="inside"
+            source = part[column].dropna()
+            if column == "weather_code":
+                series = source.reindex(target)
+            else:
+                # Interpolate on the union of source and target stamps: source
+                # points off the 15-minute grid (e.g. shifted 15-minute
+                # radiation at hh:52:30) must not be dropped.
+                source = source.astype(float)
+                series = (
+                    source.reindex(source.index.union(target))
+                    .interpolate(method="time", limit_area="inside")
+                    .reindex(target)
                 )
             values = values.combine_first(series)
         frame[column] = values

@@ -89,7 +89,7 @@ FeedInType = Literal["fixed", "market", "eeg", "none"]
 TariffType = Literal["fixed", "dynamic"]
 BatteryBackupMode = Literal["none", "backup", "whole_home"]
 ChargePlanEvMode = Literal["pv_first_cheap"]
-ObstacleSource = Literal["manual", "osm"]
+ObstacleSource = Literal["manual", "osm", "messung"]
 PlannerRoofType = Literal["gable", "hip", "shed", "flat"]
 PlannerRoofEnd = Literal["hip", "gable", "joined"]
 PlannerSurfaceKind = Literal["roof", "wall", "ground"]
@@ -359,6 +359,13 @@ class ModelConfig(BaseModel):
         ),
     )
     snow_slide: float = Field(0.3, ge=0, le=1, description="Snow slide-off coefficient")
+    reflection_losses: bool = Field(
+        default=True,
+        description=(
+            "Reflexionsverluste am Modulglas bei flachem Lichteinfall "
+            "berücksichtigen (IAM); wichtig für Ost/West-Dächer im Winter"
+        ),
+    )
     fog_detection: bool = Field(
         default=True,
         description="Reduce today's/tomorrow's forecast when high fog is likely",
