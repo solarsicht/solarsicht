@@ -301,6 +301,35 @@ class SourcesConfig(BaseModel):
     victron: VictronSource = Field(default_factory=VictronSource)
 
 
+class EosExportConfig(BaseModel):
+    """PV forecast export for Akkudoktor-EOS.
+
+    ``ha_sensor`` publishes ``sensor.solarsicht_pv_prognose_eos`` (needs the
+    Home Assistant publishing).  ``url`` additionally pushes the forecast to
+    the EOS REST API after every refresh, e.g. ``http://eos-host:8503``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    ha_sensor: bool = True
+    push_enabled: bool = False
+    url: str = ""
+    inverter_ids: list[str] = Field(default_factory=list)
+    horizon_hours: int = Field(48, ge=6, le=96)
+
+    @field_validator("url", mode="before")
+    @classmethod
+    def _clean_url(cls, value: Any) -> str:
+        text = str(value or "").strip().rstrip("/")
+        if text and not re.match(r"^https?://", text, re.IGNORECASE):
+            text = f"http://{text}"
+        return text
+
+    @property
+    def push_configured(self) -> bool:
+        return bool(self.push_enabled and self.url)
+
+
 class StationConfig(BaseModel):
     """Optional local weather station in Home Assistant.
 
@@ -369,6 +398,13 @@ class ModelConfig(BaseModel):
     fog_detection: bool = Field(
         default=True,
         description="Reduce today's/tomorrow's forecast when high fog is likely",
+    )
+    bias_learning: bool = Field(
+        default=False,
+        description=(
+            "Prognose aus den eigenen Messwerten der letzten Wochen nachkorrigieren "
+            "(je Wetterlage ein Faktor; die unkorrigierte Prognose bleibt sichtbar)"
+        ),
     )
     weather_model: str = "best_match"
 
@@ -2001,6 +2037,7 @@ class Site(BaseModel):
 
     compare_sources: list[CompareSource] = Field(default_factory=list)
     ha_publish: bool = False
+    eos: EosExportConfig = Field(default_factory=EosExportConfig)
 
     # Bookkeeping fields used by the frontend.
     status: str = "active"

@@ -4,9 +4,81 @@ import AppIcon from '@/components/AppIcon.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useSiteStore } from '@/stores/site'
 import { toast } from '@/lib/toast'
-import { nf } from '@/lib/utils'
+import { deepClone, nf } from '@/lib/utils'
+import { api } from '@/lib/api'
+import { normalizeEos } from '@/lib/site'
 
-const { state } = useSiteStore()
+const { state, saveSite } = useSiteStore()
+
+// ---- Akkudoktor-EOS -------------------------------------------------------
+const eosEntity = 'sensor.solarsicht_pv_prognose_eos'
+const eosDraft = ref(normalizeEos(state.site?.eos))
+const eosSaving = ref(false)
+const eosTesting = ref(false)
+const eosInfo = ref(null)
+const eosResult = ref(null)
+
+const eosDirty = computed(
+  () => JSON.stringify(eosDraft.value) !== JSON.stringify(normalizeEos(state.site?.eos)),
+)
+const inverterChoices = computed(() =>
+  (state.site?.inverters || []).map((inv) => ({ id: inv.id, name: inv.name || inv.id })),
+)
+
+function toggleEosInverter(id) {
+  const ids = new Set(eosDraft.value.inverter_ids)
+  if (ids.has(id)) ids.delete(id)
+  else ids.add(id)
+  eosDraft.value.inverter_ids = [...ids]
+}
+
+async function loadEosInfo() {
+  if (state.usingMock) return
+  try {
+    eosInfo.value = await api.get('eos')
+    if (eosInfo.value?.last_push) eosResult.value = eosInfo.value.last_push
+  } catch {
+    eosInfo.value = null
+  }
+}
+
+async function saveEos() {
+  if (!state.site) return
+  eosSaving.value = true
+  try {
+    const next = deepClone(state.site)
+    next.eos = normalizeEos(eosDraft.value)
+    await saveSite(next)
+    eosDraft.value = normalizeEos(state.site?.eos)
+    await loadEosInfo()
+  } catch (error) {
+    toast.error(error?.message || 'EOS-Einstellungen konnten nicht gespeichert werden.')
+  } finally {
+    eosSaving.value = false
+  }
+}
+
+async function testEosPush() {
+  eosTesting.value = true
+  try {
+    if (eosDirty.value) await saveEos()
+    eosResult.value = await api.post('eos/push', {})
+    if (eosResult.value?.ok) toast.success('Prognose an EOS übertragen.')
+    else toast.error(eosResult.value?.message || 'EOS hat die Prognose nicht angenommen.')
+  } catch (error) {
+    eosResult.value = { ok: false, message: error?.message || 'EOS nicht erreichbar.' }
+    toast.error(eosResult.value.message)
+  } finally {
+    eosTesting.value = false
+  }
+}
+
+const eosConfigJson = computed(() => JSON.stringify({
+  pvforecast: {
+    provider: 'PVForecastHomeAssistant',
+    homeassistant: { entity_id: eosEntity, attribute: 'forecast', datetime_key: 'datetime', value_key: 'watts', value_unit: 'W' },
+  },
+}, null, 2))
 const { state: authState, loadTokens, createToken, deleteToken } = useAuthStore()
 
 const codeTab = ref('curl')
@@ -18,6 +90,7 @@ const newToken = ref(null)
 
 onMounted(() => {
   if (authState.enabled) loadTokens()
+  loadEosInfo()
 })
 
 async function handleCreateToken() {
@@ -499,6 +572,123 @@ async function copyText(text, label = 'Inhalt') {
         </div>
       </section>
     </div>
+
+    <section class="card overflow-hidden">
+      <div class="flex flex-wrap items-start justify-between gap-3 border-b border-line/70 px-4 py-3 sm:px-5">
+        <div>
+          <h3 class="text-[13px] font-semibold text-ink">Akkudoktor-EOS</h3>
+          <p class="text-[10.5px] text-faint">PV-Prognose für die EOS-Energieplanung (Akku, E-Auto, Wärmepumpe)</p>
+        </div>
+        <span class="badge-amber">neu</span>
+      </div>
+      <div class="grid gap-4 p-4 sm:p-5 lg:grid-cols-2">
+        <div class="space-y-3">
+          <p class="text-[11.5px] leading-relaxed text-muted">
+            EOS plant aus PV-Prognose, Verbrauch und Strompreis, wann Akku und Auto laden.
+            SolarSicht liefert dafür die Prognose in 15-Minuten-Schritten (AC-Leistung in Watt).
+          </p>
+
+          <label class="flex items-start gap-2.5">
+            <input v-model="eosDraft.ha_sensor" type="checkbox" class="mt-0.5 h-4 w-4 rounded accent-accent-600" />
+            <span>
+              <span class="block text-[12.5px] font-semibold text-ink">Über Home Assistant (empfohlen)</span>
+              <span class="block text-[11px] leading-relaxed text-muted">
+                Sensor <code class="font-mono text-[10.5px] text-ink">{{ eosEntity }}</code> mit der Prognose als
+                Attribut. In EOS als PV-Anbieter <strong>PVForecastHomeAssistant</strong> wählen und diesen Sensor
+                eintragen. Braucht „Sensoren in Home Assistant veröffentlichen“.
+              </span>
+            </span>
+          </label>
+
+          <label class="flex items-start gap-2.5">
+            <input v-model="eosDraft.push_enabled" type="checkbox" class="mt-0.5 h-4 w-4 rounded accent-accent-600" />
+            <span>
+              <span class="block text-[12.5px] font-semibold text-ink">Direkt an EOS senden</span>
+              <span class="block text-[11px] leading-relaxed text-muted">
+                Für Installationen ohne Home Assistant. Nach jeder Aktualisierung schickt SolarSicht die Prognose an
+                EOS (Anbieter <strong>PVForecastImport</strong>).
+              </span>
+            </span>
+          </label>
+          <div v-if="eosDraft.push_enabled" class="pl-6">
+            <span class="mb-1 block text-[11px] font-semibold text-muted">EOS-Adresse</span>
+            <input v-model="eosDraft.url" type="text" class="input font-mono text-[12px]" placeholder="z. B. http://eos-host:8503" />
+          </div>
+
+          <div v-if="inverterChoices.length > 1">
+            <span class="mb-1 block text-[11px] font-semibold text-muted">Welche Wechselrichter? (leer = ganze Anlage)</span>
+            <div class="flex flex-wrap gap-2">
+              <label
+                v-for="inv in inverterChoices"
+                :key="inv.id"
+                class="flex items-center gap-1.5 rounded-lg border border-line px-2 py-1 text-[11.5px]"
+              >
+                <input
+                  type="checkbox"
+                  class="h-3.5 w-3.5 accent-accent-600"
+                  :checked="eosDraft.inverter_ids.includes(inv.id)"
+                  @change="toggleEosInverter(inv.id)"
+                />
+                {{ inv.name }}
+              </label>
+            </div>
+          </div>
+
+          <div>
+            <span class="mb-1 block text-[11px] font-semibold text-muted">Zeitraum</span>
+            <select v-model.number="eosDraft.horizon_hours" class="input w-auto text-[12px]">
+              <option :value="24">24 Stunden</option>
+              <option :value="48">48 Stunden</option>
+              <option :value="72">72 Stunden</option>
+            </select>
+          </div>
+
+          <div class="flex flex-wrap gap-2 pt-1">
+            <button type="button" class="btn-primary btn-sm" :disabled="eosSaving || !eosDirty" @click="saveEos">
+              {{ eosSaving ? 'Speichert …' : 'Speichern' }}
+            </button>
+            <button
+              v-if="eosDraft.push_enabled"
+              type="button"
+              class="btn-secondary btn-sm"
+              :disabled="eosTesting || !eosDraft.url"
+              @click="testEosPush"
+            >
+              {{ eosTesting ? 'Sendet …' : 'Jetzt an EOS senden' }}
+            </button>
+          </div>
+          <p
+            v-if="eosResult"
+            class="rounded-lg px-3 py-2 text-[11px]"
+            :class="eosResult.ok ? 'bg-accent-50 text-accent-800 dark:bg-accent-900/25 dark:text-accent-300' : 'bg-red-50 text-red-700 dark:bg-red-900/25 dark:text-red-300'"
+          >
+            {{ eosResult.message }}
+            <span v-if="eosResult.ok"> {{ eosResult.points }} Werte, {{ nf(eosResult.energy_kwh, 1) }} kWh.</span>
+          </p>
+        </div>
+
+        <div class="space-y-3">
+          <p v-if="eosInfo" class="text-[11.5px] text-muted">
+            Aktuell gehen <strong>{{ eosInfo.points }}</strong> Viertelstunden-Werte mit zusammen
+            <strong>{{ nf(eosInfo.energy_kwh, 1) }} kWh</strong> an EOS.
+          </p>
+          <div class="rounded-xl border border-line bg-[#0c1711] p-3">
+            <div class="mb-2 flex items-center justify-between gap-2">
+              <span class="text-[10px] font-semibold uppercase tracking-wide text-[#9fb8aa]">EOS-Konfiguration (Auszug)</span>
+              <button type="button" class="btn-secondary btn-xs" @click="copyText(eosConfigJson, 'EOS-Konfiguration')">
+                <AppIcon :name="copied === 'EOS-Konfiguration' ? 'check' : 'copy'" :size="12" />
+                Kopieren
+              </button>
+            </div>
+            <pre class="max-h-64 overflow-auto rounded-lg p-1 font-mono text-[11px] leading-relaxed text-[#d4e7dc]"><code>{{ eosConfigJson }}</code></pre>
+          </div>
+          <p class="text-[10.5px] leading-relaxed text-faint">
+            In EOS unter Konfiguration → PV-Prognose den Anbieter wählen. EOS schaltet selbst nichts und SolarSicht
+            auch nicht: Beide liefern nur Daten und Pläne.
+          </p>
+        </div>
+      </div>
+    </section>
 
     <div class="grid gap-3.5 xl:grid-cols-2">
       <section class="card overflow-hidden">

@@ -13,7 +13,8 @@ undocumented magic numbers:
 * high relative humidity,
 * weak 10 m wind,
 * high low-cloud cover **or** low horizontal visibility,
-* stronger weight from October to February.
+* stronger weight from October to February,
+* or the weather model's own fog code (WMO 45/48).
 
 Only today and tomorrow (the next 48 hours) are corrected.  A foggy hour is
 capped at 15–30 % of the clear-sky GHI and the direct share is removed.  The
@@ -76,6 +77,14 @@ FOG_SEASON_WEIGHTS = {
     12: 1.0,
 }
 FOG_DAYTIME_ELEVATION_DEG = 5.0
+# WMO codes 45 (fog) and 48 (depositing rime fog) mean that the weather model
+# itself expects fog.  The model's own radiation is then usually still far too
+# optimistic (it dissolves the layer too early), so the hour counts as a fog
+# hour even without the inversion signal.  Score 0.8 = clearly above the
+# threshold, the GHI share then ends near 18 % of clear sky.
+FOG_MODEL_CODES = (45, 48)
+FOG_MODEL_CODE_SCORE = 0.8
+# (The code only counts with near-saturated air, see fog_indicator.)
 
 
 def _number_column(weather: pd.DataFrame, names: tuple[str, ...]) -> pd.Series | None:
@@ -119,6 +128,7 @@ def fog_indicator(weather: pd.DataFrame) -> tuple[pd.Series, pd.DataFrame]:
     wind = _number_column(weather, ("wind_speed", "wind_speed_10m"))
     low_cloud = _number_column(weather, ("cloud_cover_low",))
     visibility = _number_column(weather, ("visibility",))
+    weather_code = _number_column(weather, ("weather_code",))
 
     inversion = None
     if temp_2m is not None:
@@ -167,9 +177,22 @@ def fog_indicator(weather: pd.DataFrame) -> tuple[pd.Series, pd.DataFrame]:
         dtype=float,
     )
 
-    indicator = (
+    physical = (
         inversion_score * humidity_score * wind_score * signal_score * season
     ).clip(0.0, 1.0)
+    if weather_code is not None:
+        model_fog = weather_code.round().isin(FOG_MODEL_CODES).astype(float)
+        # Plausibility: fog needs near-saturated air.  A fog code next to
+        # dry model air (< 80 % RH) is ignored.
+        if humidity is not None:
+            model_fog = model_fog.where(humidity >= FOG_RH_RAMP_MIN_PCT, 0.0)
+    else:
+        model_fog = pd.Series(0.0, index=index)
+    # The season weight is not applied to the model's own fog code: the model
+    # already decided that it is foggy.
+    indicator = pd.concat(
+        [physical, model_fog * FOG_MODEL_CODE_SCORE], axis=1
+    ).max(axis=1).clip(0.0, 1.0)
     components = pd.DataFrame(
         {
             "inversion_k": inversion if inversion is not None else np.nan,
@@ -180,6 +203,7 @@ def fog_indicator(weather: pd.DataFrame) -> tuple[pd.Series, pd.DataFrame]:
             "visibility": visibility_score,
             "signal": signal_score,
             "season": season,
+            "model_fog_code": model_fog,
             "indicator": indicator,
         },
         index=index,

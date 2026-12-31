@@ -32,7 +32,7 @@ from typing import Any, Callable
 import httpx
 import pandas as pd
 
-from . import charge_plan
+from . import charge_plan, eos_export
 from .config_model import Inverter, Mppt, Site
 from .shortterm import sensor_state as shortterm_sensor_state
 from .snow import UnknownMpptError, apply_manual_snow
@@ -685,6 +685,37 @@ class MqttPublisher:
                         "guenstigstes_fenster_attribute",
                     ),
                 ]
+            )
+
+        # PV-Prognose für Akkudoktor-EOS (Anbieter "PVForecastHomeAssistant"):
+        # Attribut "forecast" mit den EOS-Standardschlüsseln datetime/watts.
+        eos_cfg = getattr(site, "eos", None)
+        if eos_cfg is None or eos_cfg.ha_sensor:
+            eos_series = eos_export.power_series(
+                site,
+                payload,
+                now,
+                getattr(eos_cfg, "horizon_hours", eos_export.DEFAULT_HOURS),
+                getattr(eos_cfg, "inverter_ids", None),
+            )
+            state["eos_prognose_kwh"] = eos_export.series_energy_kwh(eos_series)
+            state["eos_attribute"] = {
+                "forecast": eos_export.ha_forecast_rows(eos_series),
+                "interval_minutes": 15,
+                "unit": "W",
+                "source": "SolarSicht",
+            }
+            central.append(
+                (
+                    "solarsicht_pv_prognose_eos",
+                    "PV-Prognose für EOS",
+                    "eos_prognose_kwh",
+                    "kWh",
+                    "energy",
+                    None,
+                    "mdi:solar-power-variant",
+                    "eos_attribute",
+                )
             )
 
         sensors: list[SensorSpec] = []

@@ -84,6 +84,13 @@ async function download() {
               Hochnebel
             </span>
             <span
+              v-if="daily?.bias_factor != null"
+              class="badge border-violet-200 bg-violet-50 text-violet-700 dark:border-violet-800/60 dark:bg-violet-950/30 dark:text-violet-300"
+              :title="`Aus eigenen Messwerten korrigiert (Wetterlage ${daily.weather_class || '–'}): Faktor ${nf(daily.bias_factor, 2)}, unkorrigiert ${nf(daily.pv_energy_kwh_raw, 1)} kWh`"
+            >
+              korrigiert ×{{ nf(daily.bias_factor, 2) }}
+            </span>
+            <span
               v-if="daily?.albedo_snow"
               class="badge border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-300"
               :title="`Bodenreflexion durch Schnee erhöht (Albedo ${nf(daily.albedo_mean, 1)}) – gilt für steile Flächen und Fassaden ab ${nf(albedoMinTilt, 0)}°`"
@@ -100,6 +107,10 @@ async function download() {
             <span class="flex items-center gap-1.5">
               <span class="h-1.5 w-1.5 rounded-full bg-accent-500" />
               Ertragsprognose für den gewählten Tag
+            </span>
+            <span v-if="daily?.bias_factor != null && daily?.pv_energy_kwh_raw != null" class="flex items-center gap-1.5">
+              <span class="h-1.5 w-1.5 rounded-full bg-violet-400" />
+              unkorrigiert: {{ nf(daily.pv_energy_kwh_raw, 1) }} kWh
             </span>
             <span v-if="actual !== null" class="flex items-center gap-1.5 font-medium text-ink">
               <span class="h-1.5 w-1.5 rounded-full bg-slate-500" />

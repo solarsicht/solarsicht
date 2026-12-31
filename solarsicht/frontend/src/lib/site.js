@@ -130,6 +130,18 @@ export function normalizeStation(raw) {
   }
 }
 
+export function normalizeEos(raw) {
+  const source = raw || {}
+  const hours = Math.round(Number(source.horizon_hours) || 48)
+  return {
+    ha_sensor: source.ha_sensor !== false,
+    push_enabled: Boolean(source.push_enabled),
+    url: String(source.url || '').trim(),
+    inverter_ids: Array.isArray(source.inverter_ids) ? source.inverter_ids.map(String) : [],
+    horizon_hours: Math.max(6, Math.min(96, hours)),
+  }
+}
+
 export function normalizeSources(raw) {
   const victron = raw?.victron || {}
   return {
@@ -342,6 +354,8 @@ export function normalizeSite(raw) {
       snow_albedo_min_tilt: clamp(source.model?.snow_albedo_min_tilt ?? 60, 0, 90),
       snow_slide: clamp(source.model?.snow_slide ?? 0.3, 0, 1),
       fog_detection: source.model?.fog_detection !== false,
+      reflection_losses: source.model?.reflection_losses !== false,
+      bias_learning: source.model?.bias_learning === true,
       weather_model: normalizeWeatherModel(source.model?.weather_model),
       module_defaults: getModuleDefaults(source),
       comparison_source_name: source.model?.comparison_source_name || 'Referenz-API',
@@ -353,6 +367,7 @@ export function normalizeSite(raw) {
     energy: source.energy ? normalizeEnergy(source.energy, source.energy.country || 'AT') : null,
     battery: source.battery ? normalizeBattery(source.battery) : null,
     charge_plan: normalizeChargePlan(source.charge_plan),
+    eos: normalizeEos(source.eos),
     status: source.status || 'active',
     created_at: source.created_at || new Date().toISOString(),
     updated_at: source.updated_at || new Date().toISOString(),

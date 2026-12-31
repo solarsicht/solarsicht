@@ -354,6 +354,8 @@ def _preserve_ha_fields(raw: dict[str, Any], existing: Site) -> dict[str, Any]:
         ]
     if "station" not in data:
         data["station"] = existing.station.model_dump(mode="json")
+    if "eos" not in data:
+        data["eos"] = existing.eos.model_dump(mode="json")
     if isinstance(data.get("model"), dict) and "fog_detection" not in data["model"]:
         data["model"]["fog_detection"] = existing.model.fog_detection
 
@@ -843,6 +845,8 @@ def _assemble_forecast(
         "inverter_daily": inverter_daily_out,
         "mppt_daily": mppt_daily_out,
         "hints": latest.get("hints") or [],
+        "bias_correction": latest.get("bias_correction")
+        or {"enabled": False, "active": False},
         "shortterm": storage.get_shortterm(),
     }
 
@@ -3092,6 +3096,40 @@ def create_app(
             media_type="text/plain; charset=utf-8",
             headers={"Cache-Control": "no-store"},
         )
+
+    @app.get("/api/eos")
+    async def get_eos(request: Request) -> dict[str, Any]:
+        """EOS export: the 15-minute rows EOS receives and the last push result."""
+
+        from . import eos_export
+
+        storage = request.app.state.storage
+        site = storage.get_site()
+        latest = storage.get_latest_forecast() or {}
+        series = eos_export.power_series(
+            site, latest, None, site.eos.horizon_hours, site.eos.inverter_ids
+        )
+        return {
+            "config": site.eos.model_dump(mode="json"),
+            "entity_id": "sensor.solarsicht_pv_prognose_eos",
+            "points": len(series),
+            "energy_kwh": eos_export.series_energy_kwh(series),
+            "forecast": eos_export.ha_forecast_rows(series),
+            "last_push": request.app.state.forecast_service.last_eos,
+        }
+
+    @app.post("/api/eos/push")
+    async def post_eos_push(request: Request) -> dict[str, Any]:
+        """Send the latest forecast to EOS now (test button in the UI)."""
+
+        site = request.app.state.storage.get_site()
+        if not site.eos.url:
+            raise HTTPException(status_code=400, detail="EOS-Adresse nicht eingetragen.")
+        service = request.app.state.forecast_service
+        test_site = site.model_copy(
+            update={"eos": site.eos.model_copy(update={"push_enabled": True})}
+        )
+        return await asyncio.to_thread(service.push_eos, None, test_site)
 
     @app.get("/api/evcc")
     async def get_evcc(request: Request) -> list[dict[str, Any]]:

@@ -20,6 +20,7 @@ const draft = ref({
   snow_albedo_min_tilt: 60,
   weather_model: 'best_match',
   fog_detection: true,
+  bias_learning: false,
   ghi_entity: '',
   temperature_entity: '',
 })
@@ -60,6 +61,7 @@ watch(
       snow_albedo_min_tilt: Number(props.site.model?.snow_albedo_min_tilt ?? 60),
       weather_model: props.site.model?.weather_model || 'best_match',
       fog_detection: props.site.model?.fog_detection !== false,
+      bias_learning: props.site.model?.bias_learning === true,
       ghi_entity: props.site.station?.ghi_entity || '',
       temperature_entity: props.site.station?.temperature_entity || '',
     }
@@ -109,6 +111,7 @@ function save() {
   )
   next.model.weather_model = draft.value.weather_model
   next.model.fog_detection = draft.value.fog_detection !== false
+  next.model.bias_learning = draft.value.bias_learning === true
   next.station = {
     ...(next.station || {}),
     ghi_entity: String(draft.value.ghi_entity || '').trim() || null,
@@ -227,6 +230,25 @@ function save() {
               Nebel liegt. Ist die Luftfeuchte hoch, die Luft in der Höhe deutlich wärmer und der
               Wind schwach, begrenzt SolarSicht die Einstrahlung für heute und morgen. Die
               Vorhersage wird dadurch vorsichtiger – nie höher.
+            </span>
+          </span>
+        </label>
+      </section>
+
+      <section class="rounded-xl border border-line bg-raised/40 p-4">
+        <label class="flex items-start gap-3">
+          <input
+            v-model="draft.bias_learning"
+            type="checkbox"
+            class="mt-0.5 h-4 w-4 rounded border-line text-accent-600 focus:ring-accent-500"
+          />
+          <span>
+            <span class="block text-[13px] font-semibold text-ink">Aus eigenen Messwerten lernen</span>
+            <span class="mt-1 block text-[11px] leading-relaxed text-muted">
+              SolarSicht vergleicht die Prognose der letzten 30 Tage mit dem gemessenen Ertrag und
+              korrigiert die Prognose ab heute mit einem Faktor je Wetterlage (sonnig, wechselhaft,
+              trüb, Hochnebel). Neuere Tage zählen stärker. Ab drei Vergleichstagen aktiv; die
+              unkorrigierte Prognose bleibt im Tagesbalken und in Home Assistant sichtbar.
             </span>
           </span>
         </label>

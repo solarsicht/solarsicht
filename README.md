@@ -13,7 +13,7 @@ Webseite und Erklärvideo: **https://solarsicht.at**
 - **Dachplaner:** Haus aus OpenStreetMap, Dachform, Module automatisch belegen, String-/MPPT-Prüfung mit Ampel
 - **Verschattung:** Nachbarhäuser, Bäume, Kamine; Optimierer-Rechnung und „Strings anders verlegen“
 - **Prognose:** heute/morgen je Wechselrichter und Fläche, mit Hochnebel- und Schnee-Erkennung (Wetter: Open-Meteo)
-- **Anbindung:** Home Assistant (Sensoren, MQTT), Loxone, Victron, evcc – Ladeempfehlung fürs E-Auto
+- **Anbindung:** Home Assistant (Sensoren, MQTT), Loxone, Victron, evcc, Akkudoktor-EOS – Ladeempfehlung fürs E-Auto
 - Beliebig viele Wechselrichter und MPPTs, kein Konto, kein Tracking
 
 ## Installation in Home Assistant

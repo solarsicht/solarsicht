@@ -18,7 +18,7 @@ from typing import Any, Callable
 
 import pandas as pd
 
-from . import charge_plan, ha_client, local_sources, mqtt_publisher, shade_detect, shortterm, victron
+from . import bias, charge_plan, eos_export, ha_client, local_sources, mqtt_publisher, shade_detect, shortterm, victron
 from .config_model import Site
 from .engine import compute_forecast
 from .prices import PriceSeries, load_price_series
@@ -121,6 +121,7 @@ class ForecastService:
         self.victron = victron.VictronReader()
         self.local = local_sources.LocalSourcePoller()
         self.last_shortterm: dict[str, Any] | None = None
+        self.last_eos: dict[str, Any] | None = None
 
     # ------------------------------------------------------------------
     # lifecycle / MQTT
@@ -208,6 +209,17 @@ class ForecastService:
             actual_temperature=actual_temperature,
         )
         payload["site_id"] = site.id
+        if bool(getattr(effective.model, "bias_learning", False)):
+            try:
+                samples = bias.collect_samples(self.storage, effective, now.date())
+                learned = bias.learn_factors(samples, now.date())
+                bias.apply_bias_correction(payload, learned, effective, now)
+            except Exception as exc:  # noqa: BLE001 - the forecast must still work
+                LOGGER.warning("Lernende Korrektur fehlgeschlagen: %s", exc)
+                payload["bias_correction"] = {"enabled": True, "active": False,
+                                              "reason": f"Fehler: {exc}"}
+        else:
+            payload["bias_correction"] = {"enabled": False, "active": False}
         return payload
 
     def refresh_sync(self, site: Site | None = None) -> dict[str, Any]:
@@ -859,6 +871,18 @@ class ForecastService:
             pass
         LOGGER.info("Alte REST-Zustände entfernt: %d", len(ids))
 
+    def push_eos(self, payload: dict[str, Any] | None = None, site: Site | None = None) -> dict[str, Any]:
+        """Push the forecast to Akkudoktor-EOS and remember the result."""
+
+        site = site or self.storage.get_site()
+        if payload is None:
+            payload = self.storage.get_latest_forecast() or {}
+        result = eos_export.push(site, payload)
+        self.last_eos = result
+        if result.get("ok"):
+            LOGGER.info("EOS: %s Werte übertragen", result.get("points"))
+        return result
+
     def publish_snow_states(self, site: Site | None = None) -> int:
         """Publish snow switch states after a change made in the app."""
 
@@ -936,6 +960,18 @@ def _publish_sensors(
         except (TypeError, ValueError):
             return 0.0
 
+    def bias_attrs(key: str) -> dict[str, Any]:
+        """Uncorrected value and factor of the learning correction, if any."""
+
+        item = daily.get(dates[key]) or {}
+        attrs: dict[str, Any] = {}
+        if item.get("bias_factor") is not None:
+            attrs["unkorrigiert_kwh"] = item.get("pv_energy_kwh_raw")
+            attrs["korrekturfaktor"] = item.get("bias_factor")
+        if item.get("weather_class"):
+            attrs["wetterlage"] = item.get("weather_class")
+        return attrs
+
     peak_kw = 0.0
     current_w = 0.0
     remaining_kwh = 0.0
@@ -971,7 +1007,7 @@ def _publish_sensors(
             "kWh",
             "energy",
             "SolarSicht Prognose heute",
-            {"forecast": today_values},
+            {"forecast": today_values, **bias_attrs("heute")},
             "total",
         ),
         (
@@ -980,7 +1016,7 @@ def _publish_sensors(
             "kWh",
             "energy",
             "SolarSicht Prognose morgen",
-            {},
+            bias_attrs("morgen"),
             "total",
         ),
         (
@@ -989,7 +1025,7 @@ def _publish_sensors(
             "kWh",
             "energy",
             "SolarSicht Prognose übermorgen",
-            {},
+            bias_attrs("uebermorgen"),
             "total",
         ),
         (
@@ -1345,5 +1381,14 @@ class Scheduler:
                     await asyncio.to_thread(self.service.publish, payload, site)
             except Exception as exc:  # noqa: BLE001
                 LOGGER.error("Sensoren konnten nicht veröffentlicht werden: %s", exc)
+
+        if site is not None and site.eos.push_configured:
+            try:
+                if payload is None:
+                    payload = self.service.storage.get_latest_forecast()
+                if payload is not None:
+                    await asyncio.to_thread(self.service.push_eos, payload, site)
+            except Exception as exc:  # noqa: BLE001
+                LOGGER.error("Prognose konnte nicht an EOS gesendet werden: %s", exc)
 
         return payload
