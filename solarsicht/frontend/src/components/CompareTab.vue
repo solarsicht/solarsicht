@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import BaseChart from '@/components/BaseChart.vue'
 import AppIcon from '@/components/AppIcon.vue'
+import ActualImportDialog from '@/components/ActualImportDialog.vue'
 import { useDarkMode } from '@/composables/useDarkMode'
 import { useSiteStore } from '@/stores/site'
 import { formatDateNumeric, formatDateShort, nf } from '@/lib/utils'
@@ -10,6 +11,8 @@ const { state, loadCompare } = useSiteStore()
 const { chartColors } = useDarkMode()
 const selectedPeriod = ref(30)
 const expanded = ref(new Set())
+const showImport = ref(false)
+const importInverters = computed(() => (state.site?.inverters || []).map((inv) => ({ id: inv.id, name: inv.name || inv.id })))
 
 const compare = computed(() => state.compare)
 const days = computed(() => compare.value?.daily || [])
@@ -242,6 +245,10 @@ onMounted(async () => {
             </button>
           </div>
           <span v-if="state.compareFallback" class="badge-amber">Demo-Daten</span>
+          <button type="button" class="btn-secondary btn-sm" title="Ist-Werte aus einer CSV-Datei (Export aus der Wechselrichter-App) einlesen" @click="showImport = true">
+            <AppIcon name="download" :size="14" class="rotate-180" />
+            Ist-Werte aus CSV
+          </button>
         </div>
       </div>
 
@@ -437,5 +444,6 @@ onMounted(async () => {
     <p class="px-1 text-center text-[10px] leading-relaxed text-faint">
       Die Vergleichsquelle ist eine externe REST-Schnittstelle. Sie dient nur der Einordnung und verändert keine Prognose.
     </p>
+    <ActualImportDialog :open="showImport" :inverters="importInverters" @close="showImport = false" @imported="loadCompare(selectedPeriod)" />
   </div>
 </template>

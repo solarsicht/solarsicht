@@ -28,7 +28,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from . import __version__, ha_client, local_sources, shade_detect, shortterm, victron
+from . import __version__, actual_import, ha_client, local_sources, shade_detect, shortterm, victron
 from .auth import (
     COOKIE_NAME,
     SESSION_DAYS,
@@ -102,6 +102,15 @@ VICTRON_PASSWORD_MASK = "********"
 # ----------------------------------------------------------------------
 # request models / validation helpers
 # ----------------------------------------------------------------------
+class ActualImportRequest(BaseModel):
+    """CSV-Ist-Werte: Vorschau bzw. Übernahme."""
+
+    csv: str = Field(..., max_length=actual_import.MAX_BYTES)
+    mode: Literal["auto", "daily_kwh", "power_w", "power_kw", "counter_kwh"] = "auto"
+    mapping: list[dict[str, Any]] = Field(default_factory=list)
+    overwrite: bool = True
+
+
 class SnowRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -3117,6 +3126,52 @@ def create_app(
             "forecast": eos_export.ha_forecast_rows(series),
             "last_push": request.app.state.forecast_service.last_eos,
         }
+
+    def _actual_import(request: Request, payload: ActualImportRequest) -> tuple[dict[str, Any], Site]:
+        site = request.app.state.storage.get_site()
+        known = {inverter.id: inverter.name for inverter in site.inverters}
+        for item in payload.mapping:
+            if str(item.get("inverter_id") or "") not in known:
+                raise HTTPException(400, detail="Unbekannter Wechselrichter in der Zuordnung.")
+        try:
+            result = actual_import.build(payload.csv, site.tz, payload.mapping, payload.mode)
+        except actual_import.ActualImportError as exc:
+            raise HTTPException(400, detail=str(exc)) from exc
+        today = datetime.now(site.tz).date().isoformat()
+        for entry in result["results"]:
+            entry["inverter_name"] = known[entry["inverter_id"]]
+            if not entry["days"]:
+                continue
+            existing = request.app.state.storage.get_actuals(entry["days"][0]["date"], entry["days"][-1]["date"])
+            for day in entry["days"]:
+                day["existing_kwh"] = existing.get((day["date"], entry["inverter_id"]))
+                day["today"] = day["date"] == today
+        return result, site
+
+    @app.post("/api/actuals/import/preview")
+    async def actual_import_preview(request: Request, payload: ActualImportRequest = Body(...)) -> dict[str, Any]:
+        """CSV lesen und je Tag die kWh zeigen – schreibt nichts."""
+
+        result, _site = _actual_import(request, payload)
+        return result
+
+    @app.post("/api/actuals/import/apply")
+    async def actual_import_apply(request: Request, payload: ActualImportRequest = Body(...)) -> dict[str, Any]:
+        """Tageserträge aus der CSV als Ist-Werte speichern."""
+
+        result, _site = _actual_import(request, payload)
+        if not result["results"]:
+            raise HTTPException(400, detail="Bitte mindestens eine Spalte einem Wechselrichter zuordnen.")
+        storage = request.app.state.storage
+        written = kept = 0
+        for entry in result["results"]:
+            for day in entry["days"]:
+                if day["existing_kwh"] is not None and not payload.overwrite:
+                    kept += 1
+                    continue
+                storage.set_actual(day["date"], entry["inverter_id"], day["kwh"])
+                written += 1
+        return {"written": written, "kept": kept, "results": result["results"]}
 
     @app.post("/api/eos/push")
     async def post_eos_push(request: Request) -> dict[str, Any]:

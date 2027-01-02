@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import ModalShell from '@/components/ModalShell.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import StringCheckList from '@/components/config/StringCheckList.vue'
@@ -346,6 +346,27 @@ function toggleMppt(id) {
   openMppts.value = { ...openMppts.value, [id]: !openMppts.value[id] }
 }
 
+// Alles auf einmal ein- oder ausklappen (lange Dialoge mit mehreren Flächen übersichtlich halten)
+const anyOpen = computed(() => Object.values(openInverters.value).some(Boolean) || Object.values(openMppts.value).some(Boolean))
+function setAllOpen(open) {
+  const invOpen = {}
+  const mpptOpen = {}
+  for (const inv of inverters.value) {
+    invOpen[inv.id] = open
+    for (const mppt of inv.mppts) mpptOpen[mppt.id] = open
+  }
+  openInverters.value = invOpen
+  openMppts.value = mpptOpen
+}
+
+// Einklappen vom Ende eines Abschnitts: danach zur Kopfzeile springen, damit man nicht sucht, wo man war
+function collapseFromBottom(kind, id, event) {
+  const box = event?.currentTarget?.closest(kind === 'mppt' ? 'article' : 'section')
+  if (kind === 'mppt') openMppts.value = { ...openMppts.value, [id]: false }
+  else openInverters.value = { ...openInverters.value, [id]: false }
+  if (box) nextTick(() => box.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
+}
+
 function inverterIndex(inv) {
   const index = inverters.value.findIndex((item) => item.id === inv.id)
   return index >= 0 ? index + 1 : inverters.value.length + 1
@@ -612,7 +633,7 @@ watch(
       inv.template_id = inv.template_id ? String(inv.template_id) : null
       choices[inv.id] = inv.template_id || ''
       searches[inv.id] = ''
-      invOpen[inv.id] = inverters.value.length <= 3 || index === 0
+      invOpen[inv.id] = index === 0
       inv.mppts.forEach((mppt) => {
         mppt.victron_ref = normalizeVictronRef(mppt.victron_ref)
         mppt.local_pv_inputs = normalizeLocalPvInputs(mppt.local_pv_inputs)
@@ -719,6 +740,18 @@ watch(
             <li v-for="error in errors" :key="error">{{ error }}</li>
           </ul>
         </div>
+      </div>
+
+      <div v-if="inverters.length > 1 || totalMppts > 1" class="flex flex-wrap items-center justify-end gap-2 text-[11px] text-faint">
+        <span class="mr-auto">Abschnitte per Klick auf die Kopfzeile auf- und zuklappen.</span>
+        <button type="button" class="btn-ghost btn-xs" :disabled="!anyOpen" @click="setAllOpen(false)">
+          <AppIcon name="chevron-up" :size="12" />
+          Alle einklappen
+        </button>
+        <button type="button" class="btn-ghost btn-xs" @click="setAllOpen(true)">
+          <AppIcon name="chevron-down" :size="12" />
+          Alle aufklappen
+        </button>
       </div>
 
       <div class="space-y-3">
@@ -1092,6 +1125,7 @@ watch(
                       · {{ moduleTech(mppt.module_tech).label }}
                     </span>
                   </span>
+                  <span v-if="!openMppts[mppt.id]" class="hidden shrink-0 text-[10px] text-faint sm:inline">bearbeiten</span>
                   <AppIcon :name="openMppts[mppt.id] ? 'chevron-up' : 'chevron-down'" :size="14" class="shrink-0 text-faint" />
                 </button>
 
@@ -1466,7 +1500,19 @@ watch(
                   </select>
                 </div>
               </div>
+              <div v-if="openMppts[mppt.id]" class="flex justify-end border-t border-line/70 bg-card px-3.5 py-2">
+                <button type="button" class="btn-secondary btn-xs" @click="collapseFromBottom('mppt', mppt.id, $event)">
+                  <AppIcon name="chevron-up" :size="12" />
+                  Fertig – Fläche einklappen
+                </button>
+              </div>
             </article>
+            <div class="flex justify-end pt-1">
+              <button type="button" class="btn-ghost btn-xs" @click="collapseFromBottom('inv', inv.id, $event)">
+                <AppIcon name="chevron-up" :size="12" />
+                Wechselrichter einklappen
+              </button>
+            </div>
           </div>
         </section>
       </div>
